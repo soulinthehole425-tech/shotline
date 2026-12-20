@@ -1,0 +1,764 @@
+// Shotline editor screen.
+import { Stage, PRESETS, MOVES, setupRenderer, THREE } from './stage.js';
+import { isNightNow, approxLocation, clock } from './sun.js';
+
+const api = window.shotline;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const SMOKE = new URLSearchParams(location.search).has('smoke');
+const LENSES = [18, 24, 35, 50, 85, 135];
+const LIGHT_LABEL = { 'golden-hour': 'Golden hour', day: 'Day', overcast: 'Overcast', 'blue-hour': 'Blue hour', night: 'Night' };
+const MOVE_LABEL = { static: 'Static', 'push-in': 'Push in', 'pull-out': 'Pull out', 'crane-up': 'Crane up', 'crane-down': 'Crane down', 'orbit-left': 'Orbit left', 'orbit-right': 'Orbit right', 'pan-left': 'Pan left', 'pan-right': 'Pan right', 'truck-left': 'Truck left', 'truck-right': 'Truck right' };
+
+const sv = (body, size = 15, extra = '') => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${body}</svg>`;
+const ICON = {
+  cam: sv('<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>', 15),
+  camSm: sv('<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>', 11),
+  folder: sv('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  reveal: sv('<path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
+  sun: sv('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 13),
+  moon: sv('<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>', 13),
+  auto: sv('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 13),
+  pin: sv('<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>'),
+  grid: sv('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14M15 5v14M3 10h18M3 14h18"/>'),
+  prev: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 5L8 12l10 7zM5 5h2.5v14H5z"/></svg>',
+  next: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5l10 7-10 7zM16.5 5H19v14h-2.5z"/></svg>',
+  play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
+  pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+  music: sv('<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>', 12),
+  wave: sv('<path d="M3 12h3l3-7 4 14 3-7h5"/>', 12),
+  film: sv('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>', 14)
+};
+
+const state = {
+  scene: null, errors: [], warnings: [], history: [], exports: [], file: '', dir: '',
+  sel: 0, t: 0, playing: false, tab: 'changes', guides: true,
+  settings: { theme: 'auto', location: null }, themeOverride: null, mode: 'light', autoNote: '',
+  changedAt: null, flashUntil: 0, freshId: null, pop: null, thumbs: [], projects: [],
+  playing_render: null, viewing: null, newRender: null, newRenderUntil: 0,
+  exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
+  board: { active: false, status: '', error: null, file: null }
+};
+const shotInfoOn = () => state.settings.shotInfo !== false;
+
+// ---------- 3D preview ----------
+const canvas = $('view');
+const renderer = setupRenderer(new THREE.WebGLRenderer({ canvas, antialias: true }));
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+const stage = new Stage();
+const camera = new THREE.PerspectiveCamera(40, 2.39, 0.3, 9000);
+
+const totalLength = () => (state.scene ? state.scene.shots.reduce((a, s) => a + s.length, 0) : 0);
+const shotStart = (i) => state.scene.shots.slice(0, i).reduce((a, s) => a + s.length, 0);
+const aspect = () => (state.scene ? state.scene.aspect : 2.39);
+const tc = (sec) => { const s = Math.floor(sec + 1e-6), fps = state.scene ? state.scene.fps : 24; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.${String(Math.min(fps - 1, Math.floor((sec - s) * fps))).padStart(2, '0')}`; };
+const ago = (ms) => { if (!ms) return 'waiting'; const s = Math.round((Date.now() - ms) / 1000); if (s < 5) return 'just now'; if (s < 60) return `${s}s ago`; const m = Math.round(s / 60); if (m < 60) return `${m} min ago`; return `${Math.round(m / 60)} h ago`; };
+
+function layoutViewport() {
+  const wrap = $('viewportWrap'), cs = getComputedStyle(wrap);
+  const aw = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const ah = wrap.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  if (aw <= 0 || ah <= 0) return;
+  let w = aw, h = w / aspect();
+  if (h > ah) { h = ah; w = h * aspect(); }
+  const vp = $('viewport');
+  vp.style.width = `${Math.floor(w)}px`; vp.style.height = `${Math.floor(h)}px`;
+  renderer.setSize(Math.floor(w), Math.floor(h), false);
+}
+new ResizeObserver(layoutViewport).observe($('viewportWrap'));
+
+function drawFrame() {
+  if (!state.scene) return;
+  const at = stage.pose(camera, state.t, aspect());
+  stage.draw(renderer, camera);
+  return at;
+}
+
+let lastNow = performance.now();
+function tick(now) {
+  const dt = Math.min(0.1, (now - lastNow) / 1000); lastNow = now;
+  if (state.scene && !state.exp.active) {
+    if (state.playing) {
+      state.t += dt;
+      if (state.t >= totalLength()) { state.t = 0; state.playing = false; renderTransport(); }
+    }
+    const at = drawFrame();
+    if (at && at.index !== state.sel) { state.sel = at.index; if (state.tab === 'shot') renderSide(); renderTimeline(); }
+    updateTime();
+  }
+  requestAnimationFrame(tick);
+}
+
+function updateTime() {
+  const tcEl = $('tc'); if (tcEl) tcEl.textContent = tc(state.t);
+  const sh = state.scene && state.scene.shots[state.sel];
+  if (sh) $('shotChip').textContent = `Shot ${state.sel + 1} · ${sh.lens}mm · ${MOVE_LABEL[sh.move]}${sh.follow ? ` · follows ${sh.follow}` : ''}`;
+  const ph = $('playhead'), thumb = document.querySelector(`.thumb[data-i="${state.sel}"]`);
+  if (ph && thumb && sh) {
+    const local = Math.max(0, Math.min(sh.length, state.t - shotStart(state.sel)));
+    ph.style.left = `${thumb.parentElement.offsetLeft + (local / sh.length) * thumb.offsetWidth}px`;
+  }
+}
+
+// ---------- Shot thumbnails ----------
+let thumbRenderer = null, thumbTimer = null;
+function scheduleThumbs() { clearTimeout(thumbTimer); thumbTimer = setTimeout(makeThumbs, 250); }
+async function makeThumbs() {
+  if (!state.scene) return;
+  // Never draw thumbnails while an export is reading frames back from the graphics card: it can corrupt them.
+  if (state.exp.active || new URLSearchParams(location.search).has('render')) { if (state.exp.active) scheduleThumbs(); return; }
+  const w = 320, h = Math.round(320 / aspect());
+  if (!thumbRenderer) { thumbRenderer = setupRenderer(new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })); thumbRenderer.setPixelRatio(1); thumbRenderer.shadowMap.enabled = false; }
+  thumbRenderer.setSize(w, h, false);
+  const cam = new THREE.PerspectiveCamera();
+  state.thumbs = state.scene.shots.map((s, i) => {
+    stage.pose(cam, shotStart(i) + s.length / 2, aspect());
+    stage.draw(thumbRenderer, cam);
+    return thumbRenderer.domElement.toDataURL('image/jpeg', 0.8);
+  });
+  renderTimeline();
+}
+
+// ---------- Theme ----------
+function applyTheme() {
+  const loc = state.settings.location || approxLocation();
+  const { night, sun } = isNightNow(loc);
+  const choice = state.themeOverride || state.settings.theme || 'auto';
+  state.mode = choice === 'auto' ? (night ? 'dark' : 'light') : choice;
+  document.documentElement.dataset.theme = state.mode;
+  state.sun = sun; state.locApprox = !state.settings.location;
+  state.autoNote = choice !== 'auto' ? '' : sun.polar === 'night' ? 'Polar night · dark all day'
+    : sun.polar === 'day' ? 'Midnight sun · light all day'
+    : (night ? `Light at sunrise · ${clock(sun.rise)}` : `Dark at sunset · ${clock(sun.set)}`) + (state.locApprox ? ' (approx.)' : '');
+}
+
+// ---------- Rendering the panels ----------
+function renderHeader() {
+  const sc = state.scene, flash = Date.now() < state.flashUntil, bad = state.errors.length > 0;
+  const choice = state.settings.theme || 'auto';
+  const expLabel = state.exp.active ? `Exporting ${Math.round(state.exp.frame / Math.max(1, state.exp.total) * 100)}%` : 'Export';
+  $('header').innerHTML = `
+    <div class="logo" aria-hidden="true">${ICON.cam}</div>
+    <button class="title-btn" data-a="pop" data-v="projects" aria-expanded="${state.pop === 'projects'}" title="Switch film">${esc(sc ? sc.film : 'Shotline')}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="live ${flash ? 'flash' : ''} ${bad ? 'bad' : ''}" role="status" title="${esc(state.file)}">
+      <span class="dot" aria-hidden="true"></span><span>${bad ? 'Error' : 'Live'}</span>
+      <span class="muted">scene.yaml · ${bad ? 'fix needed' : `updated ${ago(state.changedAt)}`}</span>
+    </div>
+    <button class="btn icon" data-a="open" title="Open another project folder" aria-label="Open another project folder">${ICON.folder}</button>
+    <button class="btn icon" data-a="reveal" title="Show this project's folder" aria-label="Show this project's folder">${ICON.reveal}</button>
+    <div class="spacer"></div>
+    ${state.autoNote ? `<span class="muted" style="font-size:11.5px">${esc(state.autoNote)}</span>` : ''}
+    <div class="seg" role="group" aria-label="Appearance">
+      ${[['light', 'Light', ICON.sun], ['dark', 'Dark', ICON.moon], ['auto', 'Auto', ICON.auto]].map(([v, l, i]) =>
+        `<button data-a="theme" data-v="${v}" aria-pressed="${choice === v}">${i}${l}</button>`).join('')}
+    </div>
+    <button class="btn icon" data-a="pop" data-v="location" title="Location for Auto theme" aria-label="Location for Auto theme">${ICON.pin}</button>
+    <button class="btn primary" data-a="pop" data-v="export" id="exportBtn" aria-expanded="${state.pop === 'export'}">${expLabel}</button>`;
+}
+
+function renderSide() {
+  const tabs = `<div class="seg wide" role="tablist" aria-label="Side panel">
+    <button role="tab" data-a="tab" data-v="changes" aria-selected="${state.tab === 'changes'}">Changes</button>
+    <button role="tab" data-a="tab" data-v="shot" aria-selected="${state.tab === 'shot'}">Shot</button>
+    <button role="tab" data-a="tab" data-v="renders" aria-selected="${state.tab === 'renders'}">Renders${Date.now() < state.newRenderUntil ? '<span class="new-dot" aria-label="new"></span>' : state.exports.length ? ` <span class="muted">${state.exports.length}</span>` : ''}</button></div>`;
+  let body = '';
+  if (state.tab === 'changes') {
+    const fresh = Date.now() < state.flashUntil ? state.freshId : null;
+    body = `<p class="hint">Chat with Claude Code or Codex in their own window and ask them to edit <b>scene.yaml</b>. Each saved change shows up here and in the preview.</p>` +
+      (state.history.length ? state.history.map((h) => `
+        <div class="change ${h.id === fresh ? 'fresh' : ''}">
+          <div class="change-head"><b>${esc(h.source)}</b><span class="muted">${ago(h.time)}</span><span class="spacer"></span>
+            ${h.canUndo ? (h.newer ? `<button class="btn small" data-a="undo" data-id="${h.id}" title="Puts scene.yaml back to how it was before this change. The ${h.newer} newer change${h.newer > 1 ? 's' : ''} above will be undone too.">Undo back to here</button>`
+              : `<button class="btn small" data-a="undo" data-id="${h.id}">Undo</button>`) : ''}</div>
+          <ul>${h.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+        </div>`).join('')
+        : `<div class="empty">No changes yet.<br>Try asking your AI: “In scene.yaml, make shot 2 a slow orbit at 85mm.”</div>`);
+  } else if (state.tab === 'renders') {
+    const list = state.exports;
+    const cur = list.find((x) => x.name === state.playing_render) || list[0];
+    const board = cur && cur.kind === 'storyboard';
+    body = !list.length
+      ? `<div class="empty">No renders yet.<br>Click <b>Export</b>, or ask your AI to render the film or make a storyboard. Each one appears here.</div>`
+      : `<div class="player">
+          <div class="player-meta"><b class="mono">${esc(cur.name)}</b><span class="muted">${board ? 'Storyboard · ' : ''}${ago(cur.mtime)} · ${(cur.size / 1e6).toFixed(1)} MB</span></div>
+          <div style="display:flex;gap:6px">
+            <button class="btn small" data-a="open-file" data-f="${esc(cur.file)}">${board ? 'Open PDF' : 'Open in video player'}</button>
+            <button class="btn small" data-a="reveal-file" data-f="${esc(cur.file)}">Show in folder</button></div>
+        </div>
+        <div class="section">All renders</div>
+        ${list.map((x) => `<button class="render-row ${x.name === cur.name ? 'on' : ''} ${x.name === state.viewing ? 'viewing' : ''} ${x.name === state.newRender && Date.now() < state.newRenderUntil ? 'fresh' : ''}" data-a="play-render" data-v="${esc(x.name)}" aria-pressed="${x.name === cur.name}">
+          ${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono">${esc(x.name)}</span><span class="muted">${ago(x.mtime)}</span></button>`).join('')}`;
+  } else if (state.scene) {
+    const i = state.sel, s = state.scene.shots[i];
+    const pills = (list, key, cur, label = (v) => v) => list.map((v) =>
+      `<button class="pill" data-a="set" data-k="${key}" data-v="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${esc(label(v))}</button>`).join('');
+    body = `
+      <div><div class="muted" style="font-size:12px">Shot ${i + 1} of ${state.scene.shots.length}</div><div style="font-size:14px;font-weight:600">${esc(s.name)}</div></div>
+      <div class="section">Camera</div>
+      <div class="field"><span class="label">Lens (mm)</span><div class="grid six">${pills(LENSES, 'lens', s.lens)}</div>
+        ${LENSES.includes(s.lens) ? '' : `<span class="muted" style="font-size:11.5px">Currently ${s.lens}mm</span>`}</div>
+      <div class="field"><span class="label">Move</span><div class="grid three">${pills(MOVES, 'move', s.move, (v) => MOVE_LABEL[v])}</div></div>
+      <div class="field-row"><span class="label">Move strength</span><div class="stepper">
+        <button data-a="step" data-k="amount" data-v="-0.25" aria-label="Weaker move">−</button><span class="mono">${s.amount}×</span>
+        <button data-a="step" data-k="amount" data-v="0.25" aria-label="Stronger move">+</button></div></div>
+      <div class="field-row"><span class="label">Length</span><div class="stepper">
+        <button data-a="step" data-k="length" data-v="-0.5" aria-label="Shorter">−</button><span class="mono">${s.length}s</span>
+        <button data-a="step" data-k="length" data-v="0.5" aria-label="Longer">+</button></div></div>
+      <button class="btn" data-a="delete-shot" data-i="${i}" ${state.scene.shots.length > 1 ? '' : 'disabled title="A film needs at least one shot"'}>Delete this shot</button>
+      <div class="coords mono">camera ${esc(JSON.stringify(s.camera))}<br>aim ${esc(JSON.stringify(s.target))}${s.follow ? `<br>follows ${esc(s.follow)}` : ''}</div>
+      <div class="section">Look</div>
+      <div class="field"><span class="label">Lighting</span><div class="grid three">
+        <button class="pill" data-a="light" data-v="" aria-pressed="${!s.lighting}" title="Use the film's lighting">Film default</button>
+        ${Object.keys(PRESETS).map((v) => `<button class="pill" data-a="light" data-v="${v}" aria-pressed="${s.lighting === v}">${LIGHT_LABEL[v]}</button>`).join('')}
+      </div></div>
+      <div class="section">Make it real</div>
+      <div class="card"><div style="display:flex;align-items:center;gap:8px"><b>Enhance with Kling</b><span class="tag">Next version</span></div>
+        <span class="muted" style="font-size:12px;line-height:1.5">Will send this shot's preview clip to Kling as a guide and bring back a realistic version. Needs a Kling account and API key.</span>
+        <button class="btn primary" disabled>Enhance shot ${i + 1}</button></div>`;
+  }
+  $('side').innerHTML = tabs + `<div class="side-body">${body}</div>`;
+}
+
+// A render opened from the Renders list plays (or a storyboard shows) in the big preview, over the live view.
+function showInViewport(name, autoplay = true) {
+  const x = state.exports.find((e) => e.name === name);
+  if (!x) return closeViewport();
+  state.viewing = name; state.playing = false;
+  const board = x.kind === 'storyboard';
+  const src = `app://shotline/__exports/${encodeURIComponent(board ? x.preview || '' : x.name)}?v=${Math.round(x.mtime)}`;
+  const el = $('renderView');
+  el.innerHTML = (board ? (x.preview ? `<img alt="Storyboard ${esc(x.name)}" src="${src}">` : '<div class="empty" style="margin:auto;color:#fff">No picture for this storyboard.</div>')
+      : `<video id="renderVideo" controls ${autoplay ? 'autoplay' : ''} preload="metadata" src="${src}"></video>`) +
+    `<div class="rv-bar"><span class="rv-name mono">${esc(x.name)}</span><button class="rv-back" data-a="close-view">Back to live preview</button></div>`;
+  el.hidden = false;
+  $('viewChip').hidden = true;
+  renderTransport();
+}
+function closeViewport() {
+  if (!state.viewing) return;
+  const vid = $('renderVideo');
+  if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); }
+  state.viewing = null;
+  $('renderView').hidden = true; $('renderView').innerHTML = '';
+  $('viewChip').hidden = false;
+  if (state.tab === 'renders') renderSide();
+}
+
+function renderNotices() {
+  const errs = state.errors.map((e) => `<div class="notice err" role="alert"><b>scene.yaml can't be loaded:</b> ${esc(e)}${state.scene ? ' Showing the last version that worked.' : ''}</div>`);
+  const warns = state.warnings.slice(0, 3).map((w) => `<div class="notice warn"><b>Check:</b> ${esc(w)}</div>`);
+  $('notices').innerHTML = errs.concat(warns).join('');
+}
+
+function renderTransport() {
+  const sc = state.scene;
+  $('transport').innerHTML = `
+    <div class="side-l">
+      <button class="tbtn ${state.guides ? 'on' : ''}" data-a="guides" aria-pressed="${state.guides}" title="Framing guides" aria-label="Framing guides">${ICON.grid}</button>
+      <span class="muted" style="font-size:12px">${sc ? `${sc.aspect}:1 · ${sc.fps} fps` : ''}</span>
+    </div>
+    <button class="tbtn" data-a="prev" aria-label="Previous shot">${ICON.prev}</button>
+    <button class="tbtn play" data-a="play" aria-label="${state.playing ? 'Pause' : 'Play'} (Space)">${state.playing ? ICON.pause : ICON.play}</button>
+    <button class="tbtn" data-a="next" aria-label="Next shot">${ICON.next}</button>
+    <span class="mono" id="tc" style="font-size:12px;margin-left:6px">${tc(state.t)}</span>
+    <span class="mono muted" style="font-size:12px">/ ${tc(totalLength())}</span>
+    <div class="side-r"><span class="muted" style="font-size:12px">${sc ? `${sc.shots.length} shots · ${totalLength()}s` : ''}</span></div>`;
+  $('guides').hidden = !state.guides;
+}
+
+function renderTimeline() {
+  const sc = state.scene; if (!sc) { $('timeline').innerHTML = ''; return; }
+  const total = totalLength(), step = total > 40 ? 10 : total > 12 ? 5 : 1;
+  const ticks = []; for (let k = 0; k <= total + 1e-6; k += step) ticks.push(`<span class="mono" style="left:${(k / total) * 100}%">${tc(k).slice(0, 5)}</span>`);
+  $('timeline').innerHTML = `
+    <div class="tracks" id="tracks">
+      <div class="ruler" data-a="seek">${ticks.join('')}</div>
+      <div class="row">${sc.shots.map((s) => `<div style="flex:${s.length} 1 0"><span class="move-pill">${ICON.camSm}${esc(MOVE_LABEL[s.move])} · ${s.lens}mm</span></div>`).join('')}</div>
+      <div class="row">${sc.shots.map((s, i) => `<div class="thumb-wrap" style="flex:${s.length} 1 0">
+        <button class="thumb" data-a="shot" data-i="${i}" aria-pressed="${i === state.sel}" aria-label="Shot ${i + 1}, ${esc(s.name)}, ${s.length} seconds"
+          style="width:100%;${state.thumbs[i] ? `background-image:url(${state.thumbs[i]})` : ''}"><span>${i + 1} · ${esc(s.name)}</span></button>
+        ${sc.shots.length > 1 ? `<button class="thumb-del" data-a="delete-shot" data-i="${i}" aria-label="Delete shot ${i + 1}, ${esc(s.name)}" title="Delete shot">×</button>` : ''}</div>`).join('')}</div>
+      <div class="lane fill">Voiceover · coming later</div>
+      <div class="lane">${ICON.music} Music · coming later</div>
+      <div class="lane">${ICON.wave} Sound effects · coming later</div>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <button class="add-shot" data-a="add-shot" aria-label="Add a shot after the last one" title="Add shot">+</button>`;
+  updateTime();
+}
+
+function renderPopover() {
+  const pop = $('popover');
+  if (!state.pop) { pop.hidden = true; return; }
+  const btn = state.pop === 'export' ? $('exportBtn') : document.querySelector('[data-v="location"]');
+  if (btn) { const r = btn.getBoundingClientRect(); pop.style.top = `${r.bottom + 8}px`; pop.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
+  if (state.pop === 'projects') {
+    const r = document.querySelector('.title-btn').getBoundingClientRect();
+    pop.style.top = `${r.bottom + 8}px`; pop.style.right = 'auto'; pop.style.left = `${r.left}px`;
+    pop.innerHTML = `<div class="pop-head">Films<button class="btn icon small" data-a="pop" data-v="" aria-label="Close">×</button></div>
+      ${state.projects.map((p) => `<button class="render-row ${p.current ? 'on' : ''}" data-a="switch-project" data-f="${esc(p.dir)}" aria-pressed="${p.current}">${ICON.film}<span class="name">${esc(p.film)}</span>${p.current ? '<span class="muted">open</span>' : ''}</button>`).join('')}
+      <button class="btn" data-a="open">Open another folder…</button>`;
+    pop.hidden = false;
+    return;
+  }
+  pop.style.left = 'auto';
+  if (state.pop === 'export') {
+    const e = state.exp, sc = state.scene;
+    const dims = (w) => (sc ? `${w}×${Math.round(w / sc.aspect / 2) * 2}` : '');
+    const pct = e.total ? Math.round(e.frame / e.total * 100) : 0;
+    const eta = e.active && e.frame > 4 ? Math.round(((performance.now() - e.started) / e.frame) * (e.total - e.frame) / 1000) : null;
+    pop.innerHTML = `
+      <div class="pop-head">Export MP4<button class="btn icon small" data-a="pop" data-v="" aria-label="Close">×</button></div>
+      <div class="seg wide" role="group" aria-label="Resolution">
+        ${[['1080p', 1920], ['4K', 3840]].map(([l, w]) => `<button data-a="res" data-v="${l}" aria-pressed="${e.res === l}" ${e.active ? 'disabled' : ''}>${l} <span class="muted">${dims(w)}</span></button>`).join('')}
+      </div>
+      <label class="check"><input type="checkbox" data-a="shot-info" ${shotInfoOn() ? 'checked' : ''} ${e.active ? 'disabled' : ''}>
+        <span>Shot info on the video<span class="muted">Shot number and name, lens, move and timecode in the corners</span></span></label>
+      ${e.active || e.file || e.error ? `
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(e.status)}</span><span class="mono muted">${e.total ? `frame ${e.frame} / ${e.total}` : ''}</span></div>
+        <div class="bar"><div style="width:${pct}%"></div></div>
+        <span class="muted" style="font-size:11.5px">${eta != null ? `About ${eta}s left` : ''}</span>
+      </div>` : ''}
+      ${e.active && e.preview ? `<img class="preview-img" src="${e.preview}" alt="Frame being rendered">` : ''}
+      ${e.error ? `<div class="notice err">${esc(e.error)}</div>` : ''}
+      ${e.active ? `<button class="btn" data-a="cancel-export">Cancel</button>`
+        : `<button class="btn primary" data-a="start-export" ${state.scene ? '' : 'disabled'}>Render ${e.res} MP4 · ${totalLength()}s</button>`}
+      <div class="pop-sub">
+        <span style="font-weight:600;font-size:13px">Storyboard sheet</span>
+        <span class="hint" style="margin:0">A printable page with a picture of every shot, plus its timing, lens, move and weather. Saved as PDF and PNG.</span>
+        ${state.board.error ? `<div class="notice err">${esc(state.board.error)}</div>` : state.board.status ? `<span class="muted" style="font-size:12px">${esc(state.board.status)}</span>` : ''}
+        <button class="btn" data-a="make-board" ${!state.scene || state.board.active || e.active ? 'disabled' : ''}>${state.board.active ? 'Making storyboard…' : 'Make storyboard'}</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--border-soft)">
+        <span class="muted" style="font-size:12px">Saved in the Renders folder</span>
+        ${state.exports.length ? state.exports.map((x) => `<div class="export-row">${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono" title="${esc(x.file)}">${esc(x.name)}</span>
+          <span class="muted">${(x.size / 1e6).toFixed(1)} MB</span>
+          <button class="btn small" data-a="open-file" data-f="${esc(x.file)}">${x.kind === 'storyboard' ? 'Open' : 'Play'}</button>
+          <button class="btn small" data-a="reveal-file" data-f="${esc(x.file)}">Show</button></div>`).join('')
+        : '<span class="muted" style="font-size:12px">None yet.</span>'}
+      </div>`;
+  } else {
+    const loc = state.settings.location, sun = state.sun;
+    pop.innerHTML = `
+      <div class="pop-head">Auto theme<button class="btn icon small" data-a="pop" data-v="" aria-label="Close">×</button></div>
+      <p class="hint" style="margin:0">Auto turns dark at sunset and light at sunrise where you are. ${loc ? '' : 'Right now it estimates your area from your time zone.'}</p>
+      ${sun && !sun.polar ? `<div style="font-size:12.5px">Today: sunrise <b>${clock(sun.rise)}</b> · sunset <b>${clock(sun.set)}</b>${loc ? '' : ' <span class="muted">(approx.)</span>'}</div>` : ''}
+      <div style="display:flex;gap:8px">
+        <label style="flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px">Latitude<input class="input mono" id="latIn" inputmode="decimal" placeholder="51.51" value="${loc ? loc.lat : ''}"></label>
+        <label style="flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px">Longitude<input class="input mono" id="lngIn" inputmode="decimal" placeholder="-0.13" value="${loc ? loc.lng : ''}"></label>
+      </div>
+      <span class="muted" style="font-size:11.5px">Tip: search your city plus “latitude longitude”. West and south are negative.</span>
+      <div id="locErr"></div>
+      <div style="display:flex;gap:8px"><button class="btn primary" data-a="save-loc">Save</button><button class="btn" data-a="clear-loc">Use time zone estimate</button></div>`;
+  }
+  pop.hidden = false;
+}
+
+function renderAll() { applyTheme(); renderHeader(); renderSide(); renderNotices(); renderTransport(); renderTimeline(); renderPopover(); }
+
+// ---------- Actions ----------
+function showProblem(r) { if (r && r.ok === false && r.error) { state.warnings = [r.error]; renderNotices(); } return r; }
+const patch = (k, value, label) => api.call('scene:patch', { path: ['shots', state.sel, k], value, label }).then(showProblem);
+function selectShot(i) {
+  if (!state.scene) return;
+  closeViewport();
+  state.sel = Math.max(0, Math.min(state.scene.shots.length - 1, i));
+  state.t = shotStart(state.sel);
+  renderSide(); renderTimeline();
+}
+// Removes a shot from scene.yaml. It lands in the Changes list, so Undo brings it back.
+async function deleteShot(i) {
+  if (!state.scene || state.scene.shots.length <= 1) return;
+  state.playing = false;
+  if (state.sel >= i && state.sel > 0) state.sel--;
+  showProblem(await api.call('scene:deleteShot', i));
+}
+function seekFromX(clientX) {
+  closeViewport();
+  const thumbs = [...document.querySelectorAll('.thumb')];
+  for (const th of thumbs) {
+    const r = th.getBoundingClientRect();
+    if (clientX <= r.right + 2 || th === thumbs[thumbs.length - 1]) {
+      const i = +th.dataset.i, s = state.scene.shots[i];
+      state.t = shotStart(i) + Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * s.length * 0.999;
+      if (state.sel !== i) { state.sel = i; renderSide(); renderTimeline(); }
+      return;
+    }
+  }
+}
+
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest('[data-a]'); if (!el) {
+    if (state.pop && !ev.target.closest('#popover')) { state.pop = null; renderPopover(); renderHeader(); }
+    return;
+  }
+  const a = el.dataset.a, v = el.dataset.v;
+  const sc = state.scene, s = sc && sc.shots[state.sel];
+  switch (a) {
+    case 'tab': state.tab = v; renderSide(); break;
+    case 'theme': state.settings = await api.call('settings:set', { theme: v }); renderAll(); break;
+    case 'pop': state.pop = state.pop === v || !v ? null : v; if (state.pop === 'projects') state.projects = await api.call('project:list'); renderHeader(); renderPopover(); break;
+    case 'switch-project': closeViewport(); if (!el.classList.contains('on')) await api.call('project:switch', el.dataset.f); state.pop = null; renderPopover(); break;
+    case 'play-render': state.playing_render = v; showInViewport(v); renderSide(); break;
+    case 'close-view': closeViewport(); break;
+    case 'open': state.pop = null; renderPopover(); await api.call('project:open'); break;
+    case 'reveal': api.call('project:reveal'); break;
+    case 'undo': showProblem(await api.call('scene:undo', +el.dataset.id)); break;
+    case 'guides': state.guides = !state.guides; renderTransport(); break;
+    case 'play': closeViewport(); state.playing = !state.playing; if (state.playing && state.t >= totalLength() - 0.05) state.t = 0; renderTransport(); break;
+    case 'prev': state.playing = false; selectShot(state.sel - (state.t - shotStart(state.sel) > 0.5 ? 0 : 1)); renderTransport(); break;
+    case 'next': state.playing = false; selectShot(state.sel + 1); renderTransport(); break;
+    case 'shot': state.playing = false; selectShot(+el.dataset.i); renderTransport(); break;
+    case 'set': if (s) patch(el.dataset.k, el.dataset.k === 'lens' ? +v : v); break;
+    case 'step': if (s) { const k = el.dataset.k, min = k === 'length' ? 0.5 : 0.25; patch(k, Math.max(min, Math.round((s[k] + +v) * 100) / 100)); } break;
+    case 'light': if (s) patch('lighting', v || null); break;
+    case 'add-shot': if (s) api.call('scene:addShot', { name: `Shot ${sc.shots.length + 1}`, length: 3, lens: s.lens, camera: s.camera, target: s.target, move: 'static', ...(s.follow ? { follow: s.follow } : {}) }).then(showProblem); break;
+    case 'delete-shot': deleteShot(+el.dataset.i); break;
+    case 'res': state.exp.res = v; renderPopover(); break;
+    case 'start-export': startExport(); break;
+    case 'shot-info': state.settings = await api.call('settings:set', { shotInfo: el.checked }); renderPopover(); break;
+    case 'make-board': makeStoryboard(); break;
+    case 'cancel-export': exportCancel = true; break;
+    case 'open-file': api.call('file:open', el.dataset.f); break;
+    case 'reveal-file': api.call('file:reveal', el.dataset.f); break;
+    case 'save-loc': {
+      const lat = parseFloat($('latIn').value), lng = parseFloat($('lngIn').value);
+      if (!(lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180)) { $('locErr').innerHTML = '<div class="notice err">Latitude must be −90 to 90 and longitude −180 to 180.</div>'; break; }
+      state.settings = await api.call('settings:set', { location: { lat, lng } }); renderAll(); break;
+    }
+    case 'clear-loc': state.settings = await api.call('settings:set', { location: null }); renderAll(); break;
+  }
+});
+
+document.addEventListener('pointerdown', (ev) => {
+  if (!ev.target.closest('[data-a="seek"]') || !state.scene) return;
+  state.playing = false; renderTransport();
+  seekFromX(ev.clientX);
+  const move = (e) => seekFromX(e.clientX);
+  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.closest('input, textarea, select, video') || !state.scene) return;
+  const frame = 1 / state.scene.fps;
+  if (ev.code === 'Space') { ev.preventDefault(); state.playing = !state.playing; renderTransport(); }
+  else if (ev.key === 'ArrowRight') { state.playing = false; state.t = Math.min(totalLength() - frame, state.t + frame); renderTransport(); }
+  else if (ev.key === 'ArrowLeft') { state.playing = false; state.t = Math.max(0, state.t - frame); renderTransport(); }
+  else if (ev.key === 'Home') { state.t = 0; renderTransport(); }
+  else if (ev.key === 'Delete') { deleteShot(state.sel); }
+  else if (ev.key === 'Escape' && state.pop) { state.pop = null; renderAll(); }
+  else if (ev.key === 'Escape' && state.viewing) closeViewport();
+});
+window.addEventListener('resize', () => { renderPopover(); updateTime(); });
+
+// ---------- Export ----------
+let exportCancel = false;
+const nextPaint = () => new Promise((r) => requestAnimationFrame(() => r()));
+async function startExport(widthOverride, maxSeconds, infoOverride) {
+  const sc = state.scene; if (!sc || state.exp.active) return null;
+  const info = infoOverride ?? shotInfoOn();
+  const width = widthOverride || (state.exp.res === '4K' ? 3840 : 1920);
+  const height = Math.round(width / sc.aspect / 2) * 2;
+  const seconds = maxSeconds ? Math.min(maxSeconds, totalLength()) : totalLength();
+  const frames = Math.max(1, Math.round(seconds * sc.fps));
+  exportCancel = false;
+  state.playing = false;
+  Object.assign(state.exp, { active: true, frame: 0, total: frames, status: 'Starting FFmpeg…', error: null, preview: null, file: null, started: performance.now() });
+  renderHeader(); renderPopover(); renderTransport();
+  // With shot info, each frame is copied onto a 2D canvas, labelled, and read back top-down.
+  const start = await api.call('export:start', { width, height, fps: sc.fps, film: sc.film, topDown: info });
+  if (!start.ok) { Object.assign(state.exp, { active: false, error: start.error, status: 'Failed' }); renderAll(); return start; }
+  const can = document.createElement('canvas');
+  const er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
+  er.setPixelRatio(1); er.setSize(width, height, false);
+  const gl = er.getContext(), buf = new Uint8Array(width * height * 4), cam = new THREE.PerspectiveCamera();
+  const es = new Stage(); es.build(sc);
+  const oc = info ? Object.assign(document.createElement('canvas'), { width, height }) : null;
+  const octx = oc && oc.getContext('2d', { willReadFrequently: true });
+  let error = null;
+  state.exp.status = `Rendering ${width}×${height}`;
+  for (let f = 0; f < frames && !exportCancel; f++) {
+    const at = es.pose(cam, f / sc.fps, sc.aspect);
+    es.draw(er, cam);
+    let frame = buf;
+    if (octx) {
+      octx.drawImage(can, 0, 0);
+      drawShotInfo(octx, width, height, sc, at, f / sc.fps);
+      const img = octx.getImageData(0, 0, width, height);
+      frame = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+    } else gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const w = await api.call('export:frame', frame);
+    if (!w.ok) { error = w.error || 'FFmpeg stopped.'; break; }
+    state.exp.frame = f + 1;
+    if (f % 12 === 0 || f === frames - 1) {
+      state.exp.status = `Rendering shot ${at.index + 1} of ${sc.shots.length}`;
+      state.exp.preview = (oc || can).toDataURL('image/jpeg', 0.6);
+      renderHeader(); if (state.pop === 'export') renderPopover();
+      await nextPaint();
+    }
+  }
+  state.exp.status = exportCancel ? 'Cancelled' : error ? 'Failed' : 'Encoding…';
+  renderPopover();
+  const res = await api.call('export:finish', { cancel: exportCancel || !!error });
+  es.build({ objects: [], shots: sc.shots }); er.dispose(); er.forceContextLoss();
+  Object.assign(state.exp, { active: false, preview: null, file: res.file || null,
+    status: res.ok ? `Saved ${res.file.split(/[\\/]/).pop()}` : exportCancel ? 'Cancelled' : 'Failed',
+    error: res.ok || exportCancel ? null : (error || res.error || 'Export failed.') });
+  if (res.exports) state.exports = res.exports;
+  if (res.ok && !SMOKE) showNewRender(res.file.split(/[\\/]/).pop());
+  renderAll();
+  return res;
+}
+
+// ---------- Shot info drawn on exported frames ----------
+const pad2 = (n) => String(n).padStart(2, '0');
+const timecode = (sec, fps) => { const r = Math.max(1, Math.round(fps)), f = Math.round(sec * r), s = Math.floor(f / r); return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}:${pad2(f % r)}`; };
+const FONT = '"Segoe UI", system-ui, sans-serif', MONO = 'Consolas, "Cascadia Mono", ui-monospace, monospace';
+function drawShotInfo(ctx, w, h, sc, at, t) {
+  const s = sc.shots[at.index], u = Math.max(11, Math.round(Math.min(h, w * 0.6) / 34));
+  const px = Math.round(u * 0.6), py = Math.round(u * 0.32), m = Math.round(u * 0.8), bh = u + py * 2;
+  const plate = (text, x, y, right, font) => {
+    ctx.font = font;
+    const bw = Math.min(w / 2 - m * 1.5, ctx.measureText(text).width + px * 2), bx = right ? x - bw : x;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.beginPath(); ctx.roundRect(bx, y, bw, bh, u * 0.3); ctx.fill();
+    ctx.save(); ctx.beginPath(); ctx.rect(bx, y, bw - px * 0.5, bh); ctx.clip();
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillText(text, bx + px, y + bh / 2 + u * 0.04);
+    ctx.restore();
+  };
+  plate(`SHOT ${at.index + 1}/${sc.shots.length} · ${s.name}`, m, m, false, `600 ${u}px ${FONT}`);
+  plate(sc.film, w - m, m, true, `500 ${u}px ${FONT}`);
+  plate(`${s.lens}mm · ${MOVE_LABEL[s.move] || s.move}`, m, h - m - bh, false, `500 ${u}px ${FONT}`);
+  plate(timecode(t, sc.fps), w - m, h - m - bh, true, `500 ${u}px ${MONO}`);
+}
+
+// ---------- Storyboard sheet ----------
+const mmss = (sec) => `${Math.floor(sec / 60)}:${pad2(Math.floor(sec % 60))}`;
+function weatherText(s) {
+  const lvl = (v) => (v >= 0.7 ? 'heavy' : v >= 0.35 ? 'steady' : 'light');
+  const out = [];
+  if (s.snow && Math.max(...s.snow) > 0) out.push(lvl(s.snow[0]) === lvl(s.snow[1]) ? `${lvl(Math.max(...s.snow))} snow` : `snow ${lvl(s.snow[0])} → ${lvl(s.snow[1])}`);
+  if (s.wind && Math.max(...s.wind) > 0) out.push(`${Math.max(...s.wind) >= 0.6 ? 'strong' : 'light'} wind`);
+  if (s.visibility) out.push(`see ${s.visibility[0] === s.visibility[1] ? s.visibility[0] : `${s.visibility[0]} → ${s.visibility[1]}`} m`);
+  const t = out.join(' · ');
+  return t && t[0].toUpperCase() + t.slice(1);
+}
+function fitText(g, text, max) {
+  if (g.measureText(text).width <= max) return text;
+  let t = text;
+  while (t.length > 1 && g.measureText(t + '…').width > max) t = t.slice(0, -1);
+  return t + '…';
+}
+async function makeStoryboard() {
+  const sc = state.scene;
+  if (!sc || state.board.active || state.exp.active) return null;
+  state.board = { active: true, status: 'Drawing each shot…', error: null, file: null };
+  renderPopover();
+  // A4 landscape at 300 dpi. Pictures sit in a grid sized to the film's frame shape.
+  const PW = 3508, PH = 2480, M = 150, HEAD = 250, GX = 60, GY = 70, TXT = 250;
+  // Bigger pictures by default; one more column when that saves a page.
+  const fit = (cols) => {
+    const cw = Math.floor((PW - 2 * M - GX * (cols - 1)) / cols), ih = Math.round(cw / sc.aspect);
+    const rows = Math.max(1, Math.floor((PH - M - HEAD - M + GY) / (ih + TXT + GY)));
+    return { cols, cw, ih, per: cols * rows, pageCount: Math.ceil(sc.shots.length / (cols * rows)) };
+  };
+  const base = sc.aspect >= 1.6 ? 3 : sc.aspect >= 1.1 ? 4 : 6, wide = fit(base + 1);
+  const { cols, cw, ih, per, pageCount } = wide.pageCount < fit(base).pageCount ? wide : fit(base);
+  const can = document.createElement('canvas');
+  const er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
+  er.setPixelRatio(1); er.setSize(cw, ih, false);
+  const es = new Stage(); es.build(sc);
+  const cam = new THREE.PerspectiveCamera();
+  const pics = [], starts = [];
+  let res;
+  try {
+    let t0 = 0;
+    for (const s of sc.shots) {
+      starts.push(t0);
+      es.pose(cam, t0 + s.length / 2, sc.aspect); es.draw(er, cam);
+      pics.push(await createImageBitmap(can));
+      t0 += s.length;
+    }
+    const total = t0, today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+    const pages = [];
+    for (let p = 0; p < pageCount; p++) {
+      const pc = Object.assign(document.createElement('canvas'), { width: PW, height: PH }), g = pc.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, PW, PH);
+      g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+      g.fillStyle = '#111'; g.font = `600 80px ${FONT}`; g.fillText(fitText(g, sc.film, PW - 2 * M - 700), M, M + 72);
+      g.fillStyle = '#666'; g.font = `400 40px ${FONT}`;
+      g.fillText(`Storyboard · ${sc.shots.length} shot${sc.shots.length === 1 ? '' : 's'} · ${mmss(total)} · ${sc.aspect}:1 · ${sc.fps} fps`, M, M + 140);
+      g.textAlign = 'right';
+      g.fillText(today, PW - M, M + 72);
+      if (pageCount > 1) g.fillText(`Page ${p + 1} of ${pageCount}`, PW - M, M + 140);
+      g.fillStyle = '#e2e2e2'; g.fillRect(M, M + 185, PW - 2 * M, 3);
+      for (let j = 0; j < per; j++) {
+        const i = p * per + j; if (i >= sc.shots.length) break;
+        const s = sc.shots[i], x = M + (j % cols) * (cw + GX), y = M + HEAD + Math.floor(j / cols) * (ih + TXT + GY);
+        g.drawImage(pics[i], x, y, cw, ih);
+        g.strokeStyle = '#cfcfcf'; g.lineWidth = 3; g.strokeRect(x + 1.5, y + 1.5, cw - 3, ih - 3);
+        const ty = y + ih + 30;
+        g.fillStyle = '#111'; g.beginPath(); g.roundRect(x, ty, 76, 58, 12); g.fill();
+        g.fillStyle = '#fff'; g.font = `600 36px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), x + 38, ty + 31);
+        g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+        g.fillStyle = '#111'; g.font = `600 42px ${FONT}`; g.fillText(fitText(g, s.name, cw - 100), x + 96, ty + 45);
+        g.fillStyle = '#555'; g.font = `400 33px ${FONT}`;
+        const lines = [
+          `${mmss(starts[i])} – ${mmss(starts[i] + s.length)} · ${s.length}s`,
+          `${s.lens}mm · ${MOVE_LABEL[s.move] || s.move}${s.amount !== 1 ? ` ×${s.amount}` : ''} · ${LIGHT_LABEL[s.lighting || sc.lighting] || ''}`,
+          weatherText(s)
+        ].filter(Boolean);
+        lines.forEach((l, k) => g.fillText(fitText(g, l, cw), x, ty + 108 + k * 46));
+      }
+      pages.push(pc.toDataURL('image/png'));
+      state.board.status = `Saving page ${p + 1} of ${pageCount}…`; renderPopover();
+    }
+    res = await api.call('storyboard:save', { film: sc.film, pages });
+  } catch (e) {
+    res = { ok: false, error: String(e && e.message || e) };
+  } finally {
+    pics.forEach((b) => b.close());
+    es.build({ objects: [], shots: sc.shots }); er.dispose(); er.forceContextLoss();
+  }
+  state.board = { active: false, file: res.ok ? res.file : null, error: res.ok ? null : (res.error || 'Storyboard failed.'),
+    status: res.ok ? `Saved ${res.file.split(/[\\/]/).pop()}` : '' };
+  if (res.exports) state.exports = res.exports;
+  if (res.ok) showNewRender(res.file.split(/[\\/]/).pop());
+  renderAll();
+  return res;
+}
+
+// ---------- Live updates from scene.yaml ----------
+function receive(d) {
+  if (d.errors) state.errors = d.errors;
+  state.warnings = d.warnings || [];
+  if (d.history) state.history = d.history;
+  if (d.file) { state.file = d.file; }
+  if (d.scene) {
+    state.scene = d.scene;
+    stage.build(d.scene);
+    state.sel = Math.min(state.sel, d.scene.shots.length - 1);
+    state.t = Math.min(state.t, totalLength() - 0.001);
+    if (d.fresh && !state.playing) { const at = stage.shotAt(state.t); state.sel = at.index; }
+    scheduleThumbs();
+  }
+  if (d.changedAt) state.changedAt = d.changedAt;
+  if (d.fresh) { state.freshId = d.fresh; state.flashUntil = Date.now() + 2000; setTimeout(() => { renderHeader(); renderSide(); }, 2100); }
+  renderAll();
+  layoutViewport();
+}
+api.onSceneUpdate(receive);
+
+// A finished render (from Export, or one your AI made with Shotline's render command) opens in the Renders tab.
+function showNewRender(name) {
+  state.newRender = name; state.playing_render = name; state.newRenderUntil = Date.now() + 8000;
+  state.tab = 'renders';
+  showInViewport(name, false); // ready in the big preview; press play on it
+  setTimeout(() => renderSide(), 8100);
+}
+api.onExportsUpdate((d) => {
+  state.exports = d.exports || [];
+  if (d.fresh && !state.exp.active) showNewRender(d.fresh);
+  renderSide();
+  if (state.pop === 'export') renderPopover();
+});
+
+async function init() {
+  const d = await api.call('app:init');
+  state.settings = d.settings;
+  state.exports = d.exports || [];
+  state.file = d.project.file;
+  receive({ scene: d.scene, errors: d.errors || [], warnings: d.warnings || [], history: d.history, changedAt: Date.now() });
+  setInterval(() => { applyTheme(); renderHeader(); if (state.tab === 'changes') renderSide(); }, 15000);
+  requestAnimationFrame(tick);
+  if (SMOKE) smoke();
+  else if (new URLSearchParams(location.search).has('render')) renderOnly();
+}
+
+// Headless export (shotline --render --project=<folder>): render the MP4, report, quit.
+async function renderOnly() {
+  const q = new URLSearchParams(location.search);
+  await waitFor(() => state.scene || state.errors.length, 15000);
+  if (!state.scene) { await api.call('render:done', { ok: false, error: state.errors.join(' ') || 'Scene did not load' }); return; }
+  const t0 = performance.now();
+  const res = q.has('storyboard') ? await makeStoryboard()
+    : await startExport(Number(q.get('width')) || 1920, Number(q.get('seconds')) || 0, q.get('info') !== '0');
+  await api.call('render:done', { ...(res || { ok: false }), exports: undefined, warnings: state.warnings, renderSeconds: Math.round((performance.now() - t0) / 100) / 10 });
+}
+
+// ---------- Smoke test: npm run smoke ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, ms) { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) return false; await sleep(50); } return true; }
+async function smoke() {
+  const report = { ok: true, steps: [] };
+  const step = (name, value, ok = true) => { report.steps.push({ name, ok, value }); if (!ok) report.ok = false; };
+  if (new URLSearchParams(location.search).has('bench')) {
+    // Time a full-length 1080p export.
+    await waitFor(() => state.scene, 10000); await sleep(500);
+    const t0 = performance.now();
+    const res = await startExport(1920);
+    step('full 1080p export', { seconds: Math.round((performance.now() - t0) / 100) / 10, filmSeconds: totalLength(), frames: res && res.frames, ok: res && res.ok }, !!(res && res.ok));
+    await api.call('smoke:done', report);
+    return;
+  }
+  try {
+    step('scene loaded', !!state.scene, !!state.scene);
+    await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
+    state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);
+    step('ui light', await api.call('smoke:capture', 'ui-light'));
+    // A full-size frame from shot 2 and shot 3
+    for (const [i, name] of [[1, 'frame-shot2'], [2, 'frame-shot3']]) {
+      const can = document.createElement('canvas');
+      const er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
+      er.setPixelRatio(1); er.setSize(1280, Math.round(1280 / aspect()), false);
+      const cam = new THREE.PerspectiveCamera();
+      stage.pose(cam, shotStart(i) + state.scene.shots[i].length * 0.6, aspect()); stage.draw(er, cam);
+      step(name, await api.call('smoke:writePng', { name, dataUrl: can.toDataURL('image/png') }));
+      er.dispose(); er.forceContextLoss();
+    }
+    // Simulate an AI editing scene.yaml from outside the app
+    const before = state.history.length;
+    await api.call('smoke:touchScene');
+    const seen = await waitFor(() => state.history.length > before, 5000);
+    step('outside edit picked up', seen ? state.history[0].changes : 'not seen', seen && state.scene.shots[1].lens === 85);
+    await sleep(300);
+    step('ui after edit', await api.call('smoke:capture', 'ui-after-edit'));
+    // Delete the middle shot, check the history says so, then Undo it.
+    const n = state.scene.shots.length, name2 = state.scene.shots[1].name, h0 = state.history.length;
+    await deleteShot(1);
+    const gone = await waitFor(() => state.scene.shots.length === n - 1 && state.history.length > h0, 5000);
+    step('delete shot', gone ? state.history[0].changes : 'not seen', gone && state.history[0].changes[0] === `Removed shot 2 · ${name2}`);
+    await sleep(300);
+    step('ui after delete', await api.call('smoke:capture', 'ui-after-delete'));
+    await api.call('scene:undo', state.history[0].id);
+    const back = await waitFor(() => state.scene.shots.length === n && state.scene.shots[1].name === name2, 5000);
+    step('undo delete', back);
+    state.themeOverride = 'dark'; state.tab = 'shot'; selectShot(2); state.t = shotStart(2) + 3; renderAll(); await sleep(500);
+    step('ui dark', await api.call('smoke:capture', 'ui-dark'));
+    state.pop = 'export'; renderAll(); await sleep(200);
+    const res = await startExport(640, 2, true);
+    step('mp4 export with shot info', res, !!(res && res.ok));
+    // A render finished outside the app should open in the Renders tab and play.
+    state.pop = null; renderAll();
+    const fakeName = await api.call('smoke:fakeRender');
+    const shown = await waitFor(() => state.tab === 'renders' && state.viewing === fakeName && state.exports.some((x) => x.name === fakeName), 8000);
+    const vid = $('renderVideo');
+    const loaded = shown && vid && await new Promise((r) => { if (vid.readyState >= 1) return r(true); vid.onloadedmetadata = () => r(true); vid.onerror = () => r(false); setTimeout(() => r(false), 5000); });
+    step('new render shown in Renders tab', { shown, loaded, size: vid ? `${vid.videoWidth}x${vid.videoHeight}` : null }, !!(shown && loaded && vid.videoWidth > 0));
+    if (vid) { vid.currentTime = 1; await sleep(600); }
+    step('ui renders', await api.call('smoke:capture', 'ui-renders'));
+    // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
+    state.pop = 'export'; renderAll();
+    const sb = await makeStoryboard();
+    const listed = await waitFor(() => state.exports.some((x) => x.kind === 'storyboard' && x.preview), 5000);
+    step('storyboard', { ok: sb && sb.ok, file: sb && sb.file, pngs: sb && sb.pngs, listed }, !!(sb && sb.ok && listed));
+    state.pop = null; renderAll(); await sleep(600);
+    step('ui storyboard', await api.call('smoke:capture', 'ui-storyboard'));
+  } catch (e) {
+    step('exception', String(e && e.stack || e), false);
+  }
+  await api.call('smoke:done', report);
+}
+
+init();

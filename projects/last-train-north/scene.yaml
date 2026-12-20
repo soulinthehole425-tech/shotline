@@ -1,0 +1,70 @@
+# Shotline scene file. Shotline watches this file and updates the preview every time it is saved.
+# Format reference: see CLAUDE.md / AGENTS.md in this folder.
+# Units are metres. Y is up. The camera looks along -Z by default.
+
+film: Last Train North
+fps: 24
+aspect: 2.39 # frame shape (width / height). 2.39 = widescreen cinema, 1.78 = 16:9
+lighting: golden-hour # golden-hour | day | overcast | blue-hour | night
+
+objects:
+  # --- Landscape ---
+  - {id: ground, shape: box, position: [0, -1, 0], size: [1200, 2, 1200], color: "#7a5f48"}
+  - {id: river, shape: box, position: [0, 0.05, 0], size: [16, 0.1, 1200], color: "#3d5566"}
+  - {id: hill-west, shape: sphere, position: [-150, -60, 0], radius: 85, color: "#8a6a4e"}
+  - {id: hill-east, shape: sphere, position: [150, -60, 0], radius: 85, color: "#8a6a4e"}
+  - {id: peak-1, shape: cone, position: [-220, 60, -380], radius: 140, height: 140, color: "#7b5c55"}
+  - {id: peak-2, shape: cone, position: [-40, 80, -440], radius: 170, height: 180, color: "#86655c"}
+  - {id: peak-3, shape: cone, position: [180, 55, -360], radius: 130, height: 130, color: "#7b5c55"}
+  - {id: peak-4, shape: cone, position: [380, 70, -470], radius: 160, height: 160, color: "#86655c"}
+
+  # --- The bridge ---
+  - {id: deck, shape: box, position: [0, 24, 0], size: [300, 1.6, 7], color: "#2b211f"}
+  - {id: pier-1, shape: cylinder, position: [-60, 12, 0], radius: 2.2, height: 24, color: "#2b211f"}
+  - {id: pier-2, shape: cylinder, position: [-20, 12, 0], radius: 2.2, height: 24, color: "#2b211f"}
+  - {id: pier-3, shape: cylinder, position: [20, 12, 0], radius: 2.2, height: 24, color: "#2b211f"}
+  - {id: pier-4, shape: cylinder, position: [60, 12, 0], radius: 2.2, height: 24, color: "#2b211f"}
+
+  # --- The train: a group, so it moves as one ---
+  - id: train
+    shape: group
+    position: [-180, 25.6, 0]
+    animate: {to: [180, 25.6, 0], start: 0, end: 15} # seconds of film time
+    children:
+      - {id: loco, shape: box, position: [0, 2.2, 0], size: [11, 4.4, 3.6], color: "#1c1b20"}
+      - {id: chimney, shape: cylinder, position: [3.5, 5.2, 0], radius: 0.6, height: 2, color: "#1c1b20"}
+      - {id: car-1, shape: box, position: [-12.5, 2, 0], size: [12, 4, 3.4], color: "#25232a"}
+      - {id: car-2, shape: box, position: [-25.5, 2, 0], size: [12, 4, 3.4], color: "#25232a"}
+      - {id: car-3, shape: box, position: [-38.5, 2, 0], size: [12, 4, 3.4], color: "#25232a"}
+      - {id: windows-1, shape: box, position: [-12.5, 2.6, 1.75], size: [9, 1, 0.1], color: "#ffd38a", glow: true}
+      - {id: windows-2, shape: box, position: [-25.5, 2.6, 1.75], size: [9, 1, 0.1], color: "#ffd38a", glow: true}
+      - {id: windows-3, shape: box, position: [-38.5, 2.6, 1.75], size: [9, 1, 0.1], color: "#ffd38a", glow: true}
+      - {id: headlamp, shape: sphere, position: [5.6, 2.6, 0], radius: 0.6, color: "#fff2c4", glow: true}
+
+  # --- Radio mast on the east hill ---
+  - {id: mast, shape: cylinder, position: [140, 45, -30], radius: 0.5, height: 40, color: "#22201f"}
+  - {id: mast-light, shape: sphere, position: [140, 65.5, -30], radius: 0.9, color: "#ff5a4e", glow: true}
+
+shots:
+  - name: Valley at dusk
+    length: 5 # seconds
+    lens: 24 # mm (full-frame equivalent)
+    camera: [-40, 34, 180]
+    target: [0, 26, 0]
+    move: crane-down # static | push-in | pull-out | crane-up | crane-down | orbit-left | orbit-right | pan-left | pan-right | truck-left | truck-right
+    amount: 1 # how strong the move is (0.5 = half, 2 = double)
+
+  - name: The bridge
+    length: 4
+    lens: 50
+    camera: [35, 22, 95]
+    target: [0, 22, 0]
+    move: push-in
+
+  - name: Train passes
+    length: 6
+    lens: 35
+    follow: train # camera and target become offsets from this object
+    camera: [10, 4, 42]
+    target: [-12, 2, 0]
+    move: static

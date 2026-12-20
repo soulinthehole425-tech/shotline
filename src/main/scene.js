@@ -1,0 +1,200 @@
+// Reads, checks and compares scene.yaml files.
+const YAML = require('yaml');
+
+const LIGHTING = ['golden-hour', 'day', 'overcast', 'blue-hour', 'night'];
+const MOVES = ['static', 'push-in', 'pull-out', 'crane-up', 'crane-down', 'orbit-left', 'orbit-right',
+  'pan-left', 'pan-right', 'truck-left', 'truck-right'];
+const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'group'];
+
+const isVec3 = (v) => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+// A value that can stay the same for a whole shot (0.5) or change across it ([0.2, 0.9]). Returns [from, to] or null.
+const ramp = (v, min, max) => {
+  const c = (n) => Math.min(max, Math.max(min, n));
+  if (typeof v === 'number' && Number.isFinite(v)) return [c(v), c(v)];
+  if (Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isFinite(n))) return [c(v[0]), c(v[1])];
+  return null;
+};
+
+// Parse text into a normalised scene. Returns { scene, errors, warnings }.
+// Errors stop the scene from loading (the app keeps showing the last good one); warnings don't.
+function parseScene(text) {
+  const errors = [], warnings = [];
+  let raw;
+  try {
+    const doc = YAML.parseDocument(text, { prettyErrors: true });
+    if (doc.errors.length) {
+      return { scene: null, errors: doc.errors.map((e) => e.message.split('\n')[0]), warnings };
+    }
+    raw = doc.toJS() || {};
+  } catch (e) {
+    return { scene: null, errors: [String(e.message || e)], warnings };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { scene: null, errors: ['The file must be a set of key: value lines (film, objects, shots…).'], warnings };
+
+  const scene = {
+    film: typeof raw.film === 'string' ? raw.film : 'Untitled film',
+    fps: Math.round(num(raw.fps, 24)),
+    aspect: num(raw.aspect, 2.39),
+    lighting: LIGHTING.includes(raw.lighting) ? raw.lighting : 'golden-hour',
+    windDir: isVec3(raw.wind_dir) ? raw.wind_dir : [0.3, 0, 1],
+    objects: [],
+    shots: []
+  };
+  if (raw.lighting && !LIGHTING.includes(raw.lighting)) warnings.push(`Unknown lighting "${raw.lighting}". Use one of: ${LIGHTING.join(', ')}.`);
+  if (scene.fps < 1 || scene.fps > 120) { warnings.push('fps should be between 1 and 120. Using 24.'); scene.fps = 24; }
+  if (scene.aspect < 0.5 || scene.aspect > 4) { warnings.push('aspect should be between 0.5 and 4. Using 2.39.'); scene.aspect = 2.39; }
+
+  const ids = new Set();
+  const readObject = (o, where) => {
+    if (!o || typeof o !== 'object') { warnings.push(`${where}: not an object, skipped.`); return null; }
+    const shape = o.shape;
+    if (!SHAPES.includes(shape)) { warnings.push(`${where}: unknown shape "${shape}". Use ${SHAPES.join(', ')}.`); return null; }
+    const id = typeof o.id === 'string' ? o.id : `${shape}-${ids.size + 1}`;
+    if (ids.has(id)) warnings.push(`${where}: id "${id}" is used twice.`);
+    ids.add(id);
+    const out = {
+      id, shape,
+      position: isVec3(o.position) ? o.position : [0, 0, 0],
+      rotation: isVec3(o.rotation) ? o.rotation : [0, 0, 0],
+      color: typeof o.color === 'string' ? o.color : '#888888',
+      glow: !!o.glow
+    };
+    if (o.position && !isVec3(o.position)) warnings.push(`${where} (${id}): position must be [x, y, z].`);
+    if (shape === 'box') out.size = isVec3(o.size) ? o.size : [1, 1, 1];
+    if (shape === 'sphere') out.radius = num(o.radius, 1);
+    if (shape === 'cylinder' || shape === 'cone') { out.radius = num(o.radius, 1); out.height = num(o.height, 2); }
+    if (shape === 'cylinder') out.top = num(o.top, out.radius);
+    if (o.animate) {
+      const a = o.animate;
+      if (Array.isArray(a.path)) {
+        const keys = a.path.map((k) => ({ t: num(k && k.t, NaN), at: k && isVec3(k.at) ? k.at : null, rotation: k && isVec3(k.rotation) ? k.rotation : null }))
+          .filter((k) => Number.isFinite(k.t) && (k.at || k.rotation)).sort((x, y) => x.t - y.t);
+        if (keys.length) out.animate = { path: keys };
+        if (keys.length < a.path.length) warnings.push(`${where} (${id}): some path points were skipped. Each needs t and at: [x, y, z] (or rotation).`);
+      } else if (isVec3(a.to)) out.animate = { to: a.to, start: num(a.start, 0), end: num(a.end, 10) };
+      else warnings.push(`${where} (${id}): animate needs "to: [x, y, z]" or a "path:" list.`);
+    }
+    if (shape === 'group') {
+      out.children = (Array.isArray(o.children) ? o.children : [])
+        .map((c, i) => readObject(c, `${where} › child ${i + 1}`)).filter(Boolean);
+    }
+    return out;
+  };
+  (Array.isArray(raw.objects) ? raw.objects : []).forEach((o, i) => {
+    const r = readObject(o, `Object ${i + 1}`);
+    if (r) scene.objects.push(r);
+  });
+
+  const shots = Array.isArray(raw.shots) ? raw.shots : [];
+  if (!shots.length) errors.push('Add at least one shot under "shots:".');
+  shots.forEach((s, i) => {
+    const where = `Shot ${i + 1}`;
+    if (!s || typeof s !== 'object') { errors.push(`${where}: not an object.`); return; }
+    const shot = {
+      name: typeof s.name === 'string' ? s.name : `Shot ${i + 1}`,
+      length: Math.max(0.25, num(s.length, 4)),
+      lens: Math.min(400, Math.max(8, num(s.lens, 35))),
+      camera: isVec3(s.camera) ? s.camera : null,
+      target: isVec3(s.target) ? s.target : [0, 0, 0],
+      move: MOVES.includes(s.move) ? s.move : 'static',
+      amount: num(s.amount, 1),
+      lighting: LIGHTING.includes(s.lighting) ? s.lighting : null,
+      follow: typeof s.follow === 'string' ? s.follow : null,
+      snow: ramp(s.snow, 0, 1),
+      wind: ramp(s.wind, 0, 1),
+      visibility: ramp(s.visibility, 1, 100000)
+    };
+    for (const k of ['snow', 'wind', 'visibility']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);
+    if (!shot.camera) { errors.push(`${where}: camera must be [x, y, z].`); shot.camera = [0, 10, 50]; }
+    if (s.move && !MOVES.includes(s.move)) warnings.push(`${where}: unknown move "${s.move}". Use ${MOVES.join(', ')}.`);
+    if (s.lighting && !LIGHTING.includes(s.lighting)) warnings.push(`${where}: unknown lighting "${s.lighting}".`);
+    if (shot.follow && !ids.has(shot.follow)) warnings.push(`${where}: follow "${shot.follow}" doesn't match any object id.`);
+    scene.shots.push(shot);
+  });
+  return { scene: errors.length ? null : scene, errors, warnings };
+}
+
+const fmt = (v) => (Array.isArray(v) ? `[${v.join(', ')}]` : v == null ? 'none' : String(v));
+
+// A short, human list of what changed between two scenes.
+function describeChanges(a, b) {
+  if (!a) return ['Scene loaded'];
+  const out = [];
+  if (a.film !== b.film) out.push(`Title → ${b.film}`);
+  if (a.lighting !== b.lighting) out.push(`Lighting ${a.lighting} → ${b.lighting}`);
+  if (a.aspect !== b.aspect) out.push(`Frame shape ${a.aspect} → ${b.aspect}`);
+  if (a.fps !== b.fps) out.push(`fps ${a.fps} → ${b.fps}`);
+  // One shot removed or added somewhere in the middle: say just that, instead of every shot after it "changing".
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const oneApart = (long, short) => long.findIndex((_, k) => same(long.filter((__, j) => j !== k), short));
+  if (a.shots.length === b.shots.length + 1) {
+    const k = oneApart(a.shots, b.shots);
+    if (k >= 0) { out.push(`Removed shot ${k + 1} · ${a.shots[k].name}`); return out; }
+  }
+  if (b.shots.length === a.shots.length + 1) {
+    const k = oneApart(b.shots, a.shots);
+    if (k >= 0) { out.push(`Added shot ${k + 1} · ${b.shots[k].name}`); return out; }
+  }
+  const n = Math.max(a.shots.length, b.shots.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.shots[i], y = b.shots[i];
+    if (!x) { out.push(`Added shot ${i + 1} · ${y.name}`); continue; }
+    if (!y) { out.push(`Removed shot ${i + 1} · ${x.name}`); continue; }
+    const tag = `Shot ${i + 1}`;
+    if (x.name !== y.name) out.push(`${tag} · renamed → ${y.name}`);
+    if (x.length !== y.length) out.push(`${tag} · Length ${x.length}s → ${y.length}s`);
+    if (x.lens !== y.lens) out.push(`${tag} · Lens ${x.lens} → ${y.lens}mm`);
+    if (x.move !== y.move) out.push(`${tag} · Move ${x.move} → ${y.move}`);
+    if (x.amount !== y.amount) out.push(`${tag} · Move amount ${x.amount} → ${y.amount}`);
+    if (x.lighting !== y.lighting) out.push(`${tag} · Lighting ${fmt(x.lighting)} → ${fmt(y.lighting)}`);
+    if (x.follow !== y.follow) out.push(`${tag} · Follows ${fmt(x.follow)} → ${fmt(y.follow)}`);
+    for (const k of ['snow', 'wind', 'visibility']) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${k[0].toUpperCase() + k.slice(1)} ${fmt(x[k])} → ${fmt(y[k])}`);
+    if (fmt(x.camera) !== fmt(y.camera)) out.push(`${tag} · Camera → ${fmt(y.camera)}`);
+    if (fmt(x.target) !== fmt(y.target)) out.push(`${tag} · Aim → ${fmt(y.target)}`);
+  }
+  const flat = (list, acc = new Map()) => { list.forEach((o) => { acc.set(o.id, JSON.stringify({ ...o, children: undefined })); if (o.children) flat(o.children, acc); }); return acc; };
+  const oa = flat(a.objects), ob = flat(b.objects);
+  const added = [...ob.keys()].filter((k) => !oa.has(k));
+  const removed = [...oa.keys()].filter((k) => !ob.has(k));
+  const changed = [...ob.keys()].filter((k) => oa.has(k) && oa.get(k) !== ob.get(k));
+  if (added.length) out.push(`Added ${added.slice(0, 3).join(', ')}${added.length > 3 ? ` +${added.length - 3} more` : ''}`);
+  if (removed.length) out.push(`Removed ${removed.slice(0, 3).join(', ')}${removed.length > 3 ? ` +${removed.length - 3} more` : ''}`);
+  if (changed.length) out.push(`Changed ${changed.slice(0, 3).join(', ')}${changed.length > 3 ? ` +${changed.length - 3} more` : ''}`);
+  return out.length ? out : ['Formatting or comments only'];
+}
+
+// Keep one-line objects and [x, y, z] lists on one line when the app saves the file.
+const SAVE = { lineWidth: 0, flowCollectionPadding: false };
+function tidy(doc) {
+  const shots = doc.get('shots');
+  (shots && shots.items || []).forEach((shot) => {
+    if (!YAML.isMap(shot)) return;
+    for (const key of ['camera', 'target']) { const v = shot.get(key, true); if (YAML.isSeq(v)) v.flow = true; }
+  });
+  return doc.toString(SAVE);
+}
+
+// Change one value in the YAML text while keeping the person's comments and layout.
+function patchText(text, path, value) {
+  const doc = YAML.parseDocument(text);
+  if (value === undefined || value === null) doc.deleteIn(path); else doc.setIn(path, value);
+  return tidy(doc);
+}
+
+function appendShot(text, shot) {
+  const doc = YAML.parseDocument(text);
+  const shots = doc.get('shots');
+  shots.add(doc.createNode(shot));
+  return tidy(doc);
+}
+
+function deleteShot(text, index) {
+  const doc = YAML.parseDocument(text);
+  const shots = doc.get('shots');
+  if (!shots || !shots.items || shots.items.length <= 1) throw new Error('A film needs at least one shot.');
+  shots.delete(index);
+  return tidy(doc);
+}
+
+module.exports = { tidy, parseScene, describeChanges, patchText, appendShot, deleteShot, LIGHTING, MOVES };

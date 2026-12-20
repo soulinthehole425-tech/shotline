@@ -1,0 +1,15 @@
+// The only bridge between the page and the computer: a short list of named actions.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const calls = ['app:init', 'scene:patch', 'scene:addShot', 'scene:deleteShot','scene:undo', 'project:open', 'project:reveal', 'project:list', 'project:switch',
+  'file:reveal', 'file:open', 'settings:set', 'export:start', 'export:frame', 'export:finish', 'storyboard:save',
+  'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:fakeRender', 'smoke:done'];
+
+contextBridge.exposeInMainWorld('shotline', {
+  call: (name, payload) => {
+    if (!calls.includes(name)) throw new Error(`Unknown action ${name}`);
+    return ipcRenderer.invoke(name, payload);
+  },
+  onSceneUpdate: (fn) => ipcRenderer.on('scene:update', (_e, data) => fn(data)),
+  onExportsUpdate: (fn) => ipcRenderer.on('exports:update', (_e, data) => fn(data))
+});

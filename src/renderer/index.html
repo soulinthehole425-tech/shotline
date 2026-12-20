@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app:; media-src 'self' app:">
+<title>Shotline</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar" id="header"></header>
+  <div class="main">
+    <aside class="side" id="side" aria-label="Side panel"></aside>
+    <section class="stage-card" aria-label="Preview and timeline">
+      <div class="viewport-wrap" id="viewportWrap">
+        <div class="viewport" id="viewport">
+          <canvas id="view" aria-label="Live preview"></canvas>
+          <div class="guides" id="guides" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="chip-tl mono" id="shotChip"></div>
+          <div class="chip-br" id="viewChip">Preview</div>
+          <div class="render-view" id="renderView" hidden></div>
+          <div class="render-overlay" id="renderOverlay" hidden></div>
+        </div>
+      </div>
+      <div class="notices" id="notices"></div>
+      <div class="transport" id="transport"></div>
+      <div class="timeline" id="timeline"></div>
+    </section>
+  </div>
+  <div class="popover" id="popover" hidden></div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

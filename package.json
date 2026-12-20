@@ -1,0 +1,84 @@
+{
+  "name": "shotline",
+  "version": "0.1.0",
+  "description": "Plan camera shots in 3D. Chat with Claude Code or Codex, watch the preview update live, export MP4.",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0",
+    "three": "^0.187.0",
+    "yaml": "^2.9.1"
+  },
+  "allowScripts": {
+    "electron@45.8.2": true,
+    "ffmpeg-static@5.3.0": true
+  },
+  "author": "Shotline",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.shotline.desktop",
+    "productName": "Shotline",
+    "asar": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "projects/*/scene.yaml",
+      "projects/*/*.md",
+      "package.json",
+      "!**/*.map",
+      "test/sample/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Shotline-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Shotline"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "artifactName": "Shotline-${version}-${arch}.${ext}",
+      "identity": "-"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "artifactName": "Shotline-${version}-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,394 @@
+// Shotline main process: window, project folder, scene.yaml watching, saving, and MP4 export.
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
+const os = require('os');
+const { parseScene, describeChanges, patchText, appendShot, deleteShot } = require('./scene');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SMOKE = process.argv.includes('--smoke');
+// --render --project=<folder> [--width=1920] [--seconds=N]: export that project's MP4 with no visible window, then quit.
+// --storyboard --project=<folder>: make that project's storyboard sheet (PDF + PNG) the same way.
+const STORYBOARD = process.argv.includes('--storyboard');
+const RENDER = process.argv.includes('--render') || STORYBOARD;
+const HIDDEN = SMOKE || RENDER;
+const argVal = (name, argv = process.argv) => { const a = argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3).replace(/^"|"$/g, '') : null; };
+// Where films and renders live. Running from the source folder: projects/ here and Renders/ beside it.
+// Installed on another PC: Documents/Shotline/Projects and Documents/Shotline/Renders, seeded on first run
+// with the sample films that ship inside the app.
+const PACKAGED = app.isPackaged;
+const homeDir = () => process.env.SHOTLINE_HOME || (PACKAGED ? path.join(app.getPath('documents'), 'Shotline') : path.dirname(ROOT));
+const projectsDir = () => (PACKAGED ? path.join(homeDir(), 'Projects') : path.join(ROOT, 'projects'));
+const sampleDir = () => path.join(projectsDir(), 'last-train-north');
+function seedProjects() {
+  if (!PACKAGED) return;
+  const from = path.join(ROOT, 'projects');
+  let names = [];
+  try { names = fs.readdirSync(from, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return; }
+  for (const name of names) {
+    const to = path.join(projectsDir(), name);
+    if (fs.existsSync(to)) continue; // never overwrite a film you've edited
+    try {
+      fs.mkdirSync(to, { recursive: true });
+      for (const f of fs.readdirSync(path.join(from, name))) {
+        const src = path.join(from, name, f);
+        if (fs.statSync(src).isFile()) fs.copyFileSync(src, path.join(to, f));
+      }
+    } catch { /* leave it; the app falls back to another film */ }
+  }
+}
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+
+let win = null;
+let settings = { theme: 'auto', location: null, lastProject: null };
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function loadSettings() {
+  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* first run */ }
+}
+function saveSettings(patch) {
+  settings = { ...settings, ...patch };
+  try {
+    let disk = {};
+    try { disk = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first run */ }
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify({ ...disk, ...patch }, null, 2));
+  } catch (e) { console.error(e); }
+}
+
+// ---------- Project + watching ----------
+const project = { dir: null, file: null, text: '', scene: null, watcher: null, timer: null, lastAppWrite: null, history: [], nextId: 1, exportWatcher: null, exportTimer: null };
+
+function send(channel, payload) { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); }
+
+function addHistory(source, changes, prevText) {
+  const entry = { id: project.nextId++, time: Date.now(), source, changes, prevText };
+  project.history.unshift(entry);
+  project.history = project.history.slice(0, 60);
+  return entry;
+}
+
+function publicHistory() { return project.history.map(({ prevText, ...rest }, i) => ({ ...rest, canUndo: prevText != null, newer: i })); }
+
+function readScene(initial) {
+  let text;
+  try { text = fs.readFileSync(project.file, 'utf8'); } catch (e) { send('scene:update', { errors: [`Can't read scene.yaml: ${e.message}`] }); return; }
+  if (!initial && text === project.text) return;
+  const prevText = project.text, prevScene = project.scene;
+  const { scene, errors, warnings } = parseScene(text);
+  const fromApp = project.lastAppWrite !== null && text === project.lastAppWrite;
+  project.lastAppWrite = null;
+  project.text = text;
+  let entry = null;
+  if (scene) {
+    if (!initial) {
+      const source = fromApp ? (project.pendingLabel || 'Shotline') : 'AI or editor';
+      entry = addHistory(source, describeChanges(prevScene, scene), prevText);
+    }
+    project.scene = scene;
+  }
+  project.pendingLabel = null;
+  send('scene:update', { scene: project.scene, errors, warnings, history: publicHistory(), changedAt: Date.now(), fresh: entry ? entry.id : null, file: project.file });
+}
+
+function openProject(dir) {
+  const file = path.join(dir, 'scene.yaml');
+  if (!fs.existsSync(file)) return { ok: false, error: 'That folder has no scene.yaml.' };
+  if (project.watcher) project.watcher.close();
+  if (project.exportWatcher) { project.exportWatcher.close(); project.exportWatcher = null; }
+  Object.assign(project, { dir, file, text: '', scene: null, history: [], lastAppWrite: null });
+  readScene(true);
+  project.watcher = fs.watch(dir, (evt, name) => {
+    if (name && name.toLowerCase() !== 'scene.yaml') return;
+    clearTimeout(project.timer);
+    project.timer = setTimeout(() => readScene(false), 120); // editors often save in several steps
+  });
+  project.watcher.on('error', (e) => send('scene:update', { errors: [`Stopped watching the project folder: ${e.message}`] }));
+  if (!HIDDEN) saveSettings({ lastProject: dir });
+  if (!RENDER) watchExports();
+  return { ok: true };
+}
+
+function writeScene(text, label) {
+  project.lastAppWrite = text;
+  project.pendingLabel = label;
+  fs.writeFileSync(project.file, text);
+  clearTimeout(project.timer);
+  project.timer = setTimeout(() => readScene(false), 60);
+}
+
+// ---------- Export ----------
+let job = null;
+const slugOf = (film) => (film || 'film').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'film';
+// Every film's videos and storyboards go into one shared folder (Renders, see homeDir),
+// named after the film. The Renders tab lists all of them, newest first.
+const rendersDir = () => (SMOKE ? path.join(ROOT, 'smoke-output', 'renders') : (settings.rendersDir || path.join(homeDir(), 'Renders')));
+const filmSlug = () => slugOf((project.scene && project.scene.film) || path.basename(project.dir || ''));
+function nextExportPath(film, kind = '', ext = 'mp4') {
+  const dir = rendersDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const base = slugOf(film) + kind;
+  let n = 1;
+  while (fs.existsSync(path.join(dir, `${base}_v${n}.${ext}`))) n++;
+  return path.join(dir, `${base}_v${n}.${ext}`);
+}
+// The picture shown for a storyboard PDF: its own PNG (single page) or page 1.
+const sheetPreview = (dir, pdf) => [pdf.replace(/\.pdf$/, '.png'), pdf.replace(/\.pdf$/, '_p1.png')].find((f) => fs.existsSync(path.join(dir, f))) || null;
+function listExports() {
+  const dir = rendersDir();
+  if (!project.dir || !fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => /^[a-z0-9-]+(_storyboard)?_v\d+\.(mp4|pdf)$/.test(f))
+    .map((f) => {
+      const st = fs.statSync(path.join(dir, f));
+      const kind = f.endsWith('.pdf') ? 'storyboard' : 'video';
+      return { name: f, file: path.join(dir, f), mtime: st.mtimeMs, size: st.size, kind, preview: kind === 'storyboard' ? sheetPreview(dir, f) : null };
+    })
+    .sort((a, b) => b.mtime - a.mtime).slice(0, 60);
+}
+function watchExports() {
+  const dir = rendersDir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { return; }
+  const known = new Set(listExports().map((x) => x.name));
+  const w = fs.watch(dir, () => {
+    clearTimeout(project.exportTimer);
+    // FFmpeg keeps writing until it's done; wait for the folder to go quiet before calling it finished.
+    project.exportTimer = setTimeout(() => {
+      const list = listExports();
+      const fresh = list.find((x) => !known.has(x.name) && !(job && job.file === x.file));
+      list.forEach((x) => known.add(x.name));
+      send('exports:update', { exports: list, fresh: fresh ? fresh.name : null });
+    }, 1500);
+  });
+  w.on('error', () => {});
+  project.exportWatcher = w;
+}
+// Film projects Shotline knows about: every folder with a scene.yaml in projects/, plus the open one.
+function listProjects() {
+  const base = projectsDir();
+  let dirs = [];
+  try { dirs = fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(base, d.name)); } catch { /* none */ }
+  if (project.dir && !dirs.includes(project.dir)) dirs.push(project.dir);
+  return dirs.filter((d) => fs.existsSync(path.join(d, 'scene.yaml'))).map((d) => {
+    let film = path.basename(d);
+    try { const m = /^film:\s*(.+)$/m.exec(fs.readFileSync(path.join(d, 'scene.yaml'), 'utf8')); if (m) film = m[1].replace(/\s+#.*$/, '').replace(/^["']|["']$/g, ''); } catch { /* keep folder name */ }
+    return { dir: d, film, current: d === project.dir };
+  });
+}
+
+function ffmpegPath() {
+  // When packaged, the binary sits outside the asar archive.
+  return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+}
+
+// ---------- IPC ----------
+ipcMain.handle('app:init', () => ({
+  settings, smoke: SMOKE,
+  project: { dir: project.dir, file: project.file },
+  scene: project.scene, history: publicHistory(), exports: listExports(),
+  ...(project.scene ? {} : parseScene(project.text))
+}));
+// Every change the app makes goes through here, so a broken or locked file gives a clear message instead of failing silently.
+function safeWrite(make, label) {
+  if (parseScene(project.text).errors.length) return { ok: false, error: "scene.yaml has a mistake in it, so Shotline can't change it yet. Fix the error shown above first (or ask your AI to)." };
+  try { writeScene(make(), label); return { ok: true }; }
+  catch (e) { return { ok: false, error: e.message }; }
+}
+ipcMain.handle('scene:patch', (_e, { path: p, value, label }) => safeWrite(() => patchText(project.text, p, value), label || 'Shotline'));
+ipcMain.handle('scene:addShot', (_e, shot) => safeWrite(() => appendShot(project.text, shot), 'Shotline'));
+ipcMain.handle('scene:deleteShot', (_e, index) => safeWrite(() => deleteShot(project.text, index), 'Shotline'));
+ipcMain.handle('scene:undo', (_e, id) => {
+  const entry = project.history.find((h) => h.id === id);
+  if (!entry || entry.prevText == null) return { ok: false, error: 'That change can no longer be undone.' };
+  try { writeScene(entry.prevText, 'Undo'); } catch (e) { return { ok: false, error: e.message }; }
+  entry.prevText = null;
+  return { ok: true };
+});
+ipcMain.handle('project:open', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Open a Shotline project folder', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false };
+  const res = openProject(r.filePaths[0]);
+  if (res.ok) win.webContents.reload();
+  if (!res.ok) dialog.showMessageBox(win, { type: 'warning', message: res.error, detail: 'Pick a folder that has a scene.yaml file in it.' });
+  return res;
+});
+ipcMain.handle('project:reveal', () => shell.openPath(project.dir));
+ipcMain.handle('project:list', () => listProjects());
+ipcMain.handle('project:switch', (_e, dir) => {
+  if (!listProjects().some((p) => p.dir === dir)) return { ok: false, error: 'Unknown project.' };
+  const r = openProject(dir);
+  if (r.ok) win.webContents.reload();
+  return r;
+});
+const isExport = (file) => listExports().some((x) => x.file === file);
+// Storyboard sheet: the page pictures come from the editor; save them as PNG and print them into one PDF.
+ipcMain.handle('storyboard:save', async (_e, { film, pages }) => {
+  if (!project.dir || !Array.isArray(pages) || !pages.length || pages.some((p) => typeof p !== 'string' || !p.startsWith('data:image/png;base64,'))) return { ok: false, error: 'Nothing to save.' };
+  const pdf = nextExportPath(film, '_storyboard', 'pdf');
+  fs.mkdirSync(path.dirname(pdf), { recursive: true });
+  const pngs = pages.map((_, i) => pdf.replace(/\.pdf$/, pages.length === 1 ? '.png' : `_p${i + 1}.png`));
+  let printer = null, tmp = null;
+  try {
+    pages.forEach((p, i) => fs.writeFileSync(pngs[i], Buffer.from(p.split(',')[1], 'base64')));
+    tmp = path.join(os.tmpdir(), `shotline-storyboard-${process.pid}-${Date.now()}.html`);
+    fs.writeFileSync(tmp, `<!doctype html><meta charset="utf-8"><style>@page{size:A4 landscape;margin:0}html,body{margin:0;background:#fff}
+      img{display:block;width:297mm;height:210mm;object-fit:contain;break-after:page}img:last-child{break-after:auto}</style>
+      ${pngs.map((f) => `<img src="${pathToFileURL(f)}">`).join('')}`);
+    printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+    await printer.loadFile(tmp);
+    const data = await printer.webContents.printToPDF({ landscape: true, pageSize: 'A4', printBackground: true, preferCSSPageSize: true, margins: { marginType: 'none' } });
+    fs.writeFileSync(pdf, data);
+    return { ok: true, file: pdf, pngs, exports: listExports() };
+  } catch (e) {
+    return { ok: false, error: `Couldn't save the storyboard: ${e.message}` };
+  } finally {
+    if (printer && !printer.isDestroyed()) printer.destroy();
+    if (tmp) fs.rm(tmp, { force: true }, () => {});
+  }
+});
+ipcMain.handle('file:reveal', (_e, file) => { if (isExport(file)) shell.showItemInFolder(file); });
+ipcMain.handle('file:open', (_e, file) => (isExport(file) ? shell.openPath(file) : 'Not an export of this project.'));
+ipcMain.handle('settings:set', (_e, patch) => { saveSettings(patch); return settings; });
+
+ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown }) => {
+  if (job) return { ok: false, error: 'An export is already running.' };
+  const file = SMOKE ? path.join(ROOT, 'smoke-output', 'smoke.mp4') : nextExportPath(film);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const args = ['-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-',
+    '-vf', topDown ? 'format=yuv420p' : 'vflip,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', file];
+  const proc = spawn(ffmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
+  job = { proc, file, log: '', frames: 0, failed: null };
+  proc.stderr.on('data', (d) => { job && (job.log = (job.log + d.toString()).slice(-4000)); });
+  proc.on('error', (err) => { if (job) job.failed = err.message; });
+  proc.on('close', (code) => { if (job && job.proc === proc && code !== 0) job.failed = job.failed || `FFmpeg stopped (code ${code}).`; });
+  proc.stdin.on('error', (err) => { if (job) job.failed = err.message; });
+  return { ok: true, file };
+});
+ipcMain.handle('export:frame', async (_e, data) => {
+  if (!job || job.failed) return { ok: false, error: job ? job.failed : 'No export running.' };
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const j = job;
+  if (!j.proc.stdin.write(buf)) {
+    await new Promise((r) => {
+      const done = () => { j.proc.stdin.off('drain', done); j.proc.off('close', done); r(); };
+      j.proc.stdin.once('drain', done); j.proc.once('close', done);
+    });
+    if (j.failed || j.proc.exitCode !== null) return { ok: false, error: j.failed || 'FFmpeg stopped unexpectedly.' };
+  }
+  job.frames++;
+  return { ok: true };
+});
+ipcMain.handle('export:finish', async (_e, { cancel } = {}) => {
+  if (!job) return { ok: false };
+  const j = job; job = null;
+  const closed = j.proc.exitCode !== null || j.proc.signalCode !== null ? Promise.resolve(j.proc.exitCode) : new Promise((r) => j.proc.once('close', r));
+  if (cancel) { j.proc.kill(); await closed; try { fs.unlinkSync(j.file); } catch { /* not written yet */ } return { ok: false, cancelled: true }; }
+  j.proc.stdin.end();
+  const code = await closed;
+  const ok = code === 0 && !j.failed;
+  return { ok, file: j.file, frames: j.frames, error: ok ? null : (j.failed || j.log.split('\n').filter(Boolean).slice(-3).join(' ')), exports: listExports() };
+});
+
+// ---------- Smoke test (npm run smoke) ----------
+ipcMain.handle('smoke:capture', async (_e, name) => {
+  const img = await win.webContents.capturePage();
+  const out = path.join(ROOT, 'smoke-output', `${name}.png`);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, img.toPNG());
+  return out;
+});
+ipcMain.handle('smoke:writePng', (_e, { name, dataUrl }) => {
+  const out = path.join(ROOT, 'smoke-output', `${name}.png`);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, Buffer.from(dataUrl.split(',')[1], 'base64'));
+  return out;
+});
+ipcMain.handle('smoke:fakeRender', () => {
+  // Pretend another Shotline process just finished a render into this project.
+  const name = `${filmSlug()}_v90.mp4`;
+  fs.copyFileSync(path.join(ROOT, 'smoke-output', 'smoke.mp4'), path.join(rendersDir(), name));
+  return name;
+});
+ipcMain.handle('smoke:touchScene', () => {
+  // Simulate an AI edit: change the lens of shot 2 from outside the app.
+  const text = project.text.replace(/lens: 50\b/, 'lens: 85');
+  fs.writeFileSync(project.file, text);
+  return true;
+});
+ipcMain.handle('render:done', (_e, res) => {
+  process.stdout.write(JSON.stringify(res) + '\n');
+  setTimeout(() => app.exit(res && res.ok ? 0 : 1), 200);
+  return true;
+});
+ipcMain.handle('smoke:done', (_e, report) => {
+  const out = path.join(ROOT, 'smoke-output', 'report.json');
+  fs.writeFileSync(out, JSON.stringify(report, null, 2));
+  // Put the sample back the way it was.
+  if (project.originalText) fs.writeFileSync(project.file, project.originalText);
+  setTimeout(() => app.quit(), 200);
+  return true;
+});
+
+// ---------- Window ----------
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 1100, minHeight: 700, show: false,
+    title: 'Shotline', backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1012' : '#F6F6F5',
+    autoHideMenuBar: true,
+    skipTaskbar: HIDDEN, focusable: !HIDDEN,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: !HIDDEN }
+  });
+  const q = SMOKE ? `?smoke=1${process.argv.includes('--bench') ? '&bench=1' : ''}`
+    : RENDER ? `?render=1&width=${Number(argVal('width')) || 1920}&seconds=${Number(argVal('seconds')) || 0}&info=${argVal('info') === '0' ? 0 : 1}${STORYBOARD ? '&storyboard=1' : ''}` : '';
+  win.loadURL('app://shotline/src/renderer/index.html' + q);
+  if (!HIDDEN) win.once('ready-to-show', () => win.show());
+  else win.once('ready-to-show', () => { win.setOpacity(0); win.showInactive(); }); // invisible, but it still paints for screenshots
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+// One Shotline window: opening it again (or with --project=<folder>) switches the open window to that project.
+const PRIMARY = HIDDEN || app.requestSingleInstanceLock();
+if (!PRIMARY) app.quit();
+app.on('second-instance', (_e, argv) => {
+  if (!win) return;
+  const dir = argVal('project', argv);
+  if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) win.webContents.reload(); }
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
+app.whenReady().then(() => {
+  if (!PRIMARY) return;
+  protocol.handle('app', (req) => {
+    const rel = decodeURIComponent(new URL(req.url).pathname);
+    if (rel.startsWith('/__exports/')) {
+      const name = path.basename(rel);
+      const file = path.join(rendersDir(), name);
+      if (!listExports().some((x) => x.name === name || x.preview === name) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
+      return net.fetch(pathToFileURL(file).toString(), { headers: req.headers });
+    }
+    const full = path.normalize(path.join(ROOT, rel));
+    if (!full.startsWith(ROOT + path.sep)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(full).toString());
+  });
+  loadSettings();
+  seedProjects();
+  // The self-test works on its own fresh copy of the sample, never on your projects.
+  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'test', 'sample', 'scene.yaml'), path.join(dir, 'scene.yaml')); process.argv.push(`--project=${dir}`); }
+  const asked = argVal('project');
+  const start = asked ? path.resolve(asked)
+    : (!SMOKE && settings.lastProject && fs.existsSync(path.join(settings.lastProject, 'scene.yaml'))) ? settings.lastProject : sampleDir();
+  const opened = openProject(start);
+  if (RENDER && !opened.ok) { process.stdout.write(JSON.stringify({ ok: false, error: opened.error }) + '\n'); app.exit(1); return; }
+  if (!opened.ok) openProject(sampleDir());
+  if (RENDER) setTimeout(() => { process.stdout.write(JSON.stringify({ ok: false, error: 'Render timed out' }) + '\n'); app.exit(1); }, 30 * 60000);
+  if (SMOKE) {
+    project.originalText = project.text;
+    setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.file, project.originalText); app.exit(1); }, 120000);
+  }
+  createWindow();
+});
+
+app.on('window-all-closed', () => app.quit());
