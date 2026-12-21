@@ -142,7 +142,7 @@ const sheetPreview = (dir, pdf) => [pdf.replace(/\.pdf$/, '.png'), pdf.replace(/
 function listExports() {
   const dir = rendersDir();
   if (!project.dir || !fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => /^[a-z0-9-]+(_storyboard)?_v\d+\.(mp4|pdf)$/.test(f))
+  return fs.readdirSync(dir).filter((f) => /^[^.].*\.mp4$/i.test(f) || /_storyboard_v\d+\.pdf$/i.test(f))
     .map((f) => {
       const st = fs.statSync(path.join(dir, f));
       const kind = f.endsWith('.pdf') ? 'storyboard' : 'video';
@@ -171,7 +171,7 @@ function watchExports() {
 const MIME = { '.mp4': 'video/mp4', '.png': 'image/png', '.pdf': 'application/pdf' };
 function serveFile(file, range) {
   const size = fs.statSync(file).size, m = /^bytes=(\d*)-(\d*)$/.exec(range || '');
-  const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+  const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
   let start = 0, end = size - 1, status = 200;
   if (m && (m[1] || m[2])) {
     if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); }
@@ -198,7 +198,7 @@ function listProjects() {
 
 // The film a render is named after: "the-climb-kling_v2.mp4" belongs to The Climb.
 function filmOfRender(name) {
-  const base = name.replace(/(_storyboard)?_v\d+\.\w+$/, '');
+  const base = slugOf(name.replace(/(_storyboard)?(_v\d+)?\.\w+$/, ''));
   return listProjects().map((p) => ({ ...p, slug: slugOf(p.film) }))
     .filter((p) => base === p.slug || base.startsWith(`${p.slug}-`)).sort((a, b) => b.slug.length - a.slug.length)[0] || null;
 }
