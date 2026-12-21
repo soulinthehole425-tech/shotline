@@ -35,7 +35,8 @@ const state = {
   sel: 0, t: 0, playing: false, tab: 'changes', guides: true,
   settings: { theme: 'auto', location: null }, themeOverride: null, mode: 'light', autoNote: '',
   changedAt: null, flashUntil: 0, freshId: null, pop: null, thumbs: [], projects: [],
-  playing_render: null, viewing: null, newRender: null, newRenderUntil: 0,
+  playing_render: null, viewing: null, video: null, // video: the open render's own scenes { name, shots, total, thumbs, sel, about }
+  newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
   board: { active: false, status: '', error: null, file: null }
 };
@@ -85,7 +86,7 @@ function tick(now) {
     const at = drawFrame();
     if (at && at.index !== state.sel) { state.sel = at.index; if (state.tab === 'shot') renderSide(); renderTimeline(); }
     updateTime();
-  }
+  } else if (state.video) updateVideoTime();
   requestAnimationFrame(tick);
 }
 
@@ -98,6 +99,69 @@ function updateTime() {
     const local = Math.max(0, Math.min(sh.length, state.t - shotStart(state.sel)));
     ph.style.left = `${thumb.parentElement.offsetLeft + (local / sh.length) * thumb.offsetWidth}px`;
   }
+}
+
+// ---------- The open video's own scenes ----------
+// While a video is open the timeline belongs to it: its scenes, its pictures, its time. The film's shots come back when it closes.
+const videoEl = () => (state.video ? $('renderVideo') : null);
+const videoStart = (i) => state.video.shots.slice(0, i).reduce((a, s) => a + s.length, 0);
+function videoSceneAt(t) { let a = 0; const l = state.video.shots; for (let i = 0; i < l.length; i++) { a += l[i].length; if (t < a - 0.02) return i; } return Math.max(0, l.length - 1); }
+const videoThumbs = new Map(); // pictures already made, by video and date
+async function openVideoScenes(x) {
+  const v = state.video = { name: x.name, shots: [], total: 0, thumbs: [], sel: 0, about: null, loading: true };
+  renderTimeline(); renderTransport();
+  const r = await api.call('render:scenes', x.name).catch(() => null);
+  if (state.video !== v) return; // another one was opened meanwhile
+  v.loading = false; v.about = r && r.about;
+  v.shots = (r && r.shots) || [];
+  v.total = v.shots.reduce((a, s) => a + s.length, 0);
+  const key = `${x.name}|${x.mtime}`;
+  v.thumbs = videoThumbs.get(key) || [];
+  renderTimeline(); renderTransport();
+  if (!v.shots.length || v.thumbs.length === v.shots.length) return;
+  const src = document.createElement('video'), can = document.createElement('canvas');
+  src.muted = true; src.preload = 'auto'; src.src = renderUrl(x);
+  const until = (ev) => new Promise((ok) => { src.addEventListener(ev, () => ok(true), { once: true }); setTimeout(() => ok(false), 4000); });
+  if (src.readyState >= 1 || await until('loadedmetadata')) {
+    can.width = 320; can.height = Math.max(2, Math.round(320 * src.videoHeight / src.videoWidth)) || 180;
+    for (let i = 0; i < v.shots.length && state.video === v; i++) {
+      const at = videoStart(i) + v.shots[i].length / 2;
+      // "seeked" can fire while the old picture is still up, so wait for the frame that really belongs to this time.
+      const right = new Promise((ok) => {
+        let done = false;
+        const end = (r) => { done = true; ok(r); };
+        const check = (_n, m) => { if (done) return; if (Math.abs(m.mediaTime - at) < 0.06) end(true); else src.requestVideoFrameCallback(check); };
+        src.requestVideoFrameCallback(check);
+        // No notice came: once the jump has finished and had time to settle, the picture is right anyway.
+        const t0 = performance.now(), poll = () => { if (done) return; const ms = performance.now() - t0; if (ms > 500 && !src.seeking && src.readyState >= 2) end(true); else if (ms > 5000) end(false); else setTimeout(poll, 100); };
+        setTimeout(poll, 500);
+      });
+      src.currentTime = at;
+      if (!await right) continue;
+      can.getContext('2d').drawImage(src, 0, 0, can.width, can.height);
+      v.thumbs[i] = can.toDataURL('image/jpeg', 0.8);
+      const el = document.querySelector(`.thumb[data-a="scene"][data-i="${i}"]`);
+      if (el) el.style.backgroundImage = `url(${v.thumbs[i]})`;
+    }
+    if (state.video === v && v.thumbs.filter(Boolean).length === v.shots.length) videoThumbs.set(key, v.thumbs);
+  }
+  src.removeAttribute('src'); src.load();
+}
+function seekVideo(t) {
+  const vid = videoEl(); if (!vid) return;
+  vid.currentTime = Math.max(0, Math.min((vid.duration || state.video.total) - 0.05, t));
+  updateVideoTime();
+}
+function goToScene(i) { const v = state.video; if (v && v.shots.length) seekVideo(videoStart(Math.max(0, Math.min(v.shots.length - 1, i))) + 0.03); }
+function toggleVideo() { const vid = videoEl(); if (!vid) return; if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }
+function updateVideoTime() {
+  const v = state.video, vid = videoEl(); if (!v || !vid) return;
+  const t = vid.currentTime, el = $('tc'); if (el) el.textContent = tc(t);
+  if (!v.shots.length) return;
+  const i = videoSceneAt(t);
+  if (i !== v.sel) { v.sel = i; document.querySelectorAll('.thumb[data-a="scene"]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.i === i))); }
+  const ph = $('playhead'), th = document.querySelector(`.thumb[data-i="${i}"]`);
+  if (ph && th) ph.style.left = `${th.parentElement.offsetLeft + Math.max(0, Math.min(1, (t - videoStart(i)) / v.shots[i].length)) * th.offsetWidth}px`;
 }
 
 // ---------- Shot thumbnails ----------
@@ -219,13 +283,14 @@ function renderSide() {
   $('side').innerHTML = tabs + `<div class="side-body">${body}</div>`;
 }
 
+const renderUrl = (x) => `app://shotline/__exports/${encodeURIComponent(x.kind === 'storyboard' ? x.preview || '' : x.name)}?v=${Math.round(x.mtime)}`;
 // A render opened from the Renders list plays (or a storyboard shows) in the big preview, over the live view.
 function showInViewport(name, autoplay = true) {
   const x = state.exports.find((e) => e.name === name);
   if (!x) return closeViewport();
   state.viewing = name; state.playing = false;
   const board = x.kind === 'storyboard';
-  const src = `app://shotline/__exports/${encodeURIComponent(board ? x.preview || '' : x.name)}?v=${Math.round(x.mtime)}`;
+  const src = renderUrl(x);
   const el = $('renderView');
   el.innerHTML = (board ? (x.preview ? `<img alt="Storyboard ${esc(x.name)}" src="${src}">` : '<div class="empty" style="margin:auto;color:#fff">No picture for this storyboard.</div>')
       : `<video id="renderVideo" controls ${autoplay ? 'autoplay' : ''} preload="metadata" src="${src}"></video>`) +
@@ -237,15 +302,22 @@ function showInViewport(name, autoplay = true) {
     el.insertAdjacentHTML('beforeend', '<div class="rv-error" role="alert">This video can\'t be played here. It may still be saving: wait a moment and click it again, or use “Open in video player”.</div>');
   });
   $('viewChip').hidden = true;
-  renderTransport();
+  if (vid) for (const e of ['play', 'pause', 'ended']) vid.addEventListener(e, () => { if (state.viewing === name) renderTransport(); });
+  state.boardOf = null;
+  if (board) {
+    state.video = null; renderTransport(); renderTimeline();
+    api.call('render:scenes', name).then((r) => { if (state.viewing === name && r && r.about && !r.about.current) { state.boardOf = r.about; renderTimeline(); } }).catch(() => {});
+  }
+  else openVideoScenes(x);
 }
 function closeViewport() {
   if (!state.viewing) return;
   const vid = $('renderVideo');
   if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); }
-  state.viewing = null;
+  state.viewing = null; state.video = null; state.boardOf = null;
   $('renderView').hidden = true; $('renderView').innerHTML = '';
   $('viewChip').hidden = false;
+  renderTransport(); renderTimeline();
   if (state.tab === 'renders') renderSide();
 }
 
@@ -257,6 +329,18 @@ function renderNotices() {
 
 function renderTransport() {
   const sc = state.scene;
+  if (state.video) {
+    const v = state.video, vid = videoEl(), on = vid && !vid.paused && !vid.ended;
+    $('transport').innerHTML = `
+    <div class="side-l"><button class="btn small" data-a="close-view">${ICON.prev} Back to ${esc(sc ? sc.film : 'the film')}</button></div>
+    <button class="tbtn" data-a="v-prev" aria-label="Previous scene">${ICON.prev}</button>
+    <button class="tbtn play" data-a="v-play" aria-label="${on ? 'Pause' : 'Play'} (Space)">${on ? ICON.pause : ICON.play}</button>
+    <button class="tbtn" data-a="v-next" aria-label="Next scene">${ICON.next}</button>
+    <span class="mono" id="tc" style="font-size:12px;margin-left:6px">${tc(vid ? vid.currentTime : 0)}</span>
+    <span class="mono muted" style="font-size:12px">/ ${tc(v.total)}</span>
+    <div class="side-r"><span class="muted" style="font-size:12px">${v.loading ? 'Finding the scenes…' : `${v.shots.length} scene${v.shots.length === 1 ? '' : 's'} · ${Math.round(v.total * 10) / 10}s`}</span></div>`;
+    return;
+  }
   $('transport').innerHTML = `
     <div class="side-l">
       <button class="tbtn ${state.guides ? 'on' : ''}" data-a="guides" aria-pressed="${state.guides}" title="Framing guides" aria-label="Framing guides">${ICON.grid}</button>
@@ -271,7 +355,33 @@ function renderTransport() {
   $('guides').hidden = !state.guides;
 }
 
+function renderVideoTimeline() {
+  const v = state.video;
+  if (!v.shots.length) {
+    $('timeline').innerHTML = `<div class="tracks"><div class="empty timeline-note">${v.loading ? `Finding the scenes in ${esc(v.name)}…` : `Couldn't read the scenes in ${esc(v.name)}. The video still plays above.`}</div></div>`;
+    return;
+  }
+  const total = v.total, step = total > 40 ? 10 : total > 12 ? 5 : 1, ticks = [];
+  for (let k = 0; k <= total + 1e-6; k += step) ticks.push(`<span class="mono" style="left:${(k / total) * 100}%">${tc(k).slice(0, 5)}</span>`);
+  $('timeline').innerHTML = `
+    <div class="tracks" id="tracks">
+      <div class="ruler" data-a="seek">${ticks.join('')}</div>
+      <div class="row">${v.shots.map((s, i) => `<div style="flex:${s.length} 1 0">${s.length / total < 0.055 ? '' : `<span class="move-pill mono">${tc(videoStart(i)).slice(0, 5)}</span>`}</div>`).join('')}</div>
+      <div class="row">${v.shots.map((s, i) => `<div class="thumb-wrap" style="flex:${s.length} 1 0">
+        <button class="thumb" data-a="scene" data-i="${i}" aria-pressed="${i === v.sel}" title="${i + 1} · ${esc(s.name)}" aria-label="Scene ${i + 1}, ${esc(s.name)}, ${Math.round(s.length * 10) / 10} seconds"
+          style="width:100%;${v.thumbs[i] ? `background-image:url(${v.thumbs[i]})` : ''}"><span${s.length / total < 0.055 ? ' class="tight"' : ''}>${/^Scene \d+$/.test(s.name) || s.length / total < 0.055 ? i + 1 : `${i + 1} · ${esc(s.name)}`}</span></button></div>`).join('')}</div>
+      <div class="lane fill">Scenes in ${esc(v.name)} · click one to jump to it</div>
+      <div class="playhead" id="playhead"></div>
+    </div>`;
+  updateVideoTime();
+}
+
 function renderTimeline() {
+  if (state.video) return renderVideoTimeline();
+  if (state.boardOf) { // a storyboard of another film: don't show this film's shots under it
+    $('timeline').innerHTML = `<div class="tracks"><div class="empty timeline-note"><span>This storyboard belongs to <b>${esc(state.boardOf.film)}</b>.<br><button class="btn small" style="margin-top:10px" data-a="switch-project" data-f="${esc(state.boardOf.dir)}">Open ${esc(state.boardOf.film)}</button></span></div></div>`;
+    return;
+  }
   const sc = state.scene; if (!sc) { $('timeline').innerHTML = ''; return; }
   const total = totalLength(), step = total > 40 ? 10 : total > 12 ? 5 : 1;
   const ticks = []; for (let k = 0; k <= total + 1e-6; k += step) ticks.push(`<span class="mono" style="left:${(k / total) * 100}%">${tc(k).slice(0, 5)}</span>`);
@@ -380,6 +490,13 @@ async function deleteShot(i) {
   showProblem(await api.call('scene:deleteShot', i));
 }
 function seekFromX(clientX) {
+  if (state.video) {
+    const list = [...document.querySelectorAll('.thumb[data-a="scene"]')];
+    const th = list.find((b) => clientX <= b.getBoundingClientRect().right + 2) || list[list.length - 1];
+    if (!th) return;
+    const r = th.getBoundingClientRect(), i = +th.dataset.i;
+    return seekVideo(videoStart(i) + Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * state.video.shots[i].length * 0.999);
+  }
   closeViewport();
   const thumbs = [...document.querySelectorAll('.thumb')];
   for (const th of thumbs) {
@@ -401,12 +518,16 @@ document.addEventListener('click', async (ev) => {
   const a = el.dataset.a, v = el.dataset.v;
   const sc = state.scene, s = sc && sc.shots[state.sel];
   switch (a) {
-    case 'tab': state.tab = v; renderSide(); break;
+    case 'tab': if (v === 'shot') closeViewport(); state.tab = v; renderSide(); break; // the Shot tab edits the film, so show the film
     case 'theme': state.settings = await api.call('settings:set', { theme: v }); renderAll(); break;
     case 'pop': state.pop = state.pop === v || !v ? null : v; if (state.pop === 'projects') state.projects = await api.call('project:list'); renderHeader(); renderPopover(); break;
     case 'switch-project': closeViewport(); if (!el.classList.contains('on')) await api.call('project:switch', el.dataset.f); state.pop = null; renderPopover(); break;
     case 'play-render': state.playing_render = v; showInViewport(v); renderSide(); break;
     case 'close-view': closeViewport(); break;
+    case 'scene': goToScene(+el.dataset.i); break;
+    case 'v-play': toggleVideo(); break;
+    case 'v-prev': { const cv = state.video, vid = videoEl(); if (cv && vid && cv.shots.length) { const i = videoSceneAt(vid.currentTime); goToScene(vid.currentTime - videoStart(i) > 0.7 ? i : i - 1); } break; }
+    case 'v-next': if (state.video && videoEl()) goToScene(videoSceneAt(videoEl().currentTime) + 1); break;
     case 'open': state.pop = null; renderPopover(); await api.call('project:open'); break;
     case 'reveal': api.call('project:reveal'); break;
     case 'undo': showProblem(await api.call('scene:undo', +el.dataset.id)); break;
@@ -438,7 +559,7 @@ document.addEventListener('click', async (ev) => {
 
 document.addEventListener('pointerdown', (ev) => {
   if (!ev.target.closest('[data-a="seek"]') || !state.scene) return;
-  state.playing = false; renderTransport();
+  if (!state.video) { state.playing = false; renderTransport(); }
   seekFromX(ev.clientX);
   const move = (e) => seekFromX(e.clientX);
   const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
@@ -464,7 +585,7 @@ document.addEventListener('keydown', (ev) => {
   else if (ev.key === 'Escape' && state.pop) { state.pop = null; renderAll(); }
   else if (ev.key === 'Escape' && state.viewing) closeViewport();
 });
-window.addEventListener('resize', () => { renderPopover(); updateTime(); });
+window.addEventListener('resize', () => { renderPopover(); if (state.video) updateVideoTime(); else updateTime(); });
 
 // ---------- Export ----------
 let exportCancel = false;
@@ -481,7 +602,8 @@ async function startExport(widthOverride, maxSeconds, infoOverride) {
   Object.assign(state.exp, { active: true, frame: 0, total: frames, status: 'Starting FFmpeg…', error: null, preview: null, file: null, started: performance.now() });
   renderHeader(); renderPopover(); renderTransport();
   // With shot info, each frame is copied onto a 2D canvas, labelled, and read back top-down.
-  const start = await api.call('export:start', { width, height, fps: sc.fps, film: sc.film, topDown: info });
+  const start = await api.call('export:start', { width, height, fps: sc.fps, film: sc.film, topDown: info,
+    shots: maxSeconds ? null : sc.shots.map((s) => ({ name: s.name, length: s.length })) });
   if (!start.ok) { Object.assign(state.exp, { active: false, error: start.error, status: 'Failed' }); renderAll(); return start; }
   const can = document.createElement('canvas');
   const er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
@@ -769,6 +891,15 @@ async function smoke() {
     const shots0 = state.scene.shots.length;
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); await sleep(400);
     step('Delete key ignored while watching', state.scene.shots.length, state.scene.shots.length === shots0);
+    // The bottom row must belong to the open video, and clicking a scene must move that video.
+    const sceneList = await waitFor(() => state.video && state.video.shots.length > 0, 10000);
+    const thumbsIn = await waitFor(() => state.video && state.video.thumbs.filter(Boolean).length === state.video.shots.length, 10000);
+    const filmShots = document.querySelectorAll('.thumb[data-a="shot"]').length, last = document.querySelectorAll('.thumb[data-a="scene"]');
+    const target = last.length ? videoStart(last.length - 1) : -1;
+    if (last.length) last[last.length - 1].click(); await sleep(400);
+    step('bottom row follows the video', { sceneList, thumbsIn, filmShots, scenes: last.length, target, at: vid.currentTime }, sceneList && thumbsIn && filmShots === 0 && last.length > 0 && vid.currentTime >= target - 0.05 && vid.currentTime < target + 1.5);
+    document.querySelector('.transport [data-a="close-view"]').click(); await sleep(200);
+    step('film shots come back', document.querySelectorAll('.thumb[data-a="shot"]').length, document.querySelectorAll('.thumb[data-a="shot"]').length === state.scene.shots.length);
     document.querySelector('.thumb[data-i="0"]').click(); await sleep(200);
     const live = onTop();
     document.querySelector(`[data-a="play-render"][data-v="${fakeName}"]`).click(); await sleep(600);

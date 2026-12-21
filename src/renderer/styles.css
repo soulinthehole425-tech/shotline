@@ -153,10 +153,12 @@ svg { flex: none; }
 .thumb { height: 54px; padding: 0; border-radius: 8px; border: 2px solid transparent; background: #2a2a2e center / cover no-repeat; position: relative; overflow: hidden; }
 .thumb[aria-pressed="true"] { border-color: var(--text); }
 .thumb span { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.92); color: #18181A; font-size: 10.5px; white-space: nowrap; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; }
+.thumb span.tight { left: 3px; bottom: 4px; padding: 1px 4px; max-width: calc(100% - 6px); text-overflow: clip; }
 .thumb-wrap { position: relative; }
 .thumb-del { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border-radius: 11px; border: 0; background: rgba(20,20,24,.78); color: #fff; font-size: 15px; line-height: 1; display: grid; place-items: center; opacity: 0; transition: opacity .15s; }
 .thumb-wrap:hover .thumb-del, .thumb-del:focus-visible { opacity: 1; }
 .thumb-del:hover { background: #C8372D; }
+.timeline-note { min-height: 120px; display: grid; place-items: center; }
 .lane { height: 26px; border-radius: 7px; border: 1px solid var(--border-soft); display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11.5px; color: var(--muted); }
 .lane.fill { background: var(--seg); border-color: transparent; justify-content: center; }
 .playhead { position: absolute; top: 4px; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }

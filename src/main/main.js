@@ -7,6 +7,7 @@ const { pathToFileURL } = require('url');
 const os = require('os');
 const { Readable } = require('stream');
 const { parseScene, describeChanges, patchText, appendShot, deleteShot } = require('./scene');
+const { scenesOf, saveScenes } = require('./render-scenes');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
@@ -195,6 +196,13 @@ function listProjects() {
   });
 }
 
+// The film a render is named after: "the-climb-kling_v2.mp4" belongs to The Climb.
+function filmOfRender(name) {
+  const base = name.replace(/(_storyboard)?_v\d+\.\w+$/, '');
+  return listProjects().map((p) => ({ ...p, slug: slugOf(p.film) }))
+    .filter((p) => base === p.slug || base.startsWith(`${p.slug}-`)).sort((a, b) => b.slug.length - a.slug.length)[0] || null;
+}
+
 function ffmpegPath() {
   // When packaged, the binary sits outside the asar archive.
   return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
@@ -266,11 +274,22 @@ ipcMain.handle('storyboard:save', async (_e, { film, pages }) => {
     if (tmp) fs.rm(tmp, { force: true }, () => {});
   }
 });
+// The scenes inside a finished video, so the timeline can follow it.
+ipcMain.handle('render:scenes', async (_e, name) => {
+  const x = listExports().find((e) => e.name === name);
+  if (!x) return null;
+  const film = filmOfRender(name), about = film ? { film: film.film, dir: film.dir, current: film.current } : null;
+  if (x.kind === 'storyboard') return { about };
+  let shots = null;
+  if (film) { try { const { scene } = parseScene(fs.readFileSync(path.join(film.dir, 'scene.yaml'), 'utf8')); shots = scene && scene.shots; } catch { /* no names, then */ } }
+  const found = await scenesOf(ffmpegPath(), x.file, shots ? { film: film.film, shots } : null);
+  return { about, shots: found ? found.shots.map((s) => ({ name: String(s.name || ''), length: Number(s.length) })) : [] };
+});
 ipcMain.handle('file:reveal', (_e, file) => { if (isExport(file)) shell.showItemInFolder(file); });
 ipcMain.handle('file:open', (_e, file) => (isExport(file) ? shell.openPath(file) : 'Not an export of this project.'));
 ipcMain.handle('settings:set', (_e, patch) => { saveSettings(patch); return settings; });
 
-ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown }) => {
+ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown, shots }) => {
   if (job) return { ok: false, error: 'An export is already running.' };
   const file = SMOKE ? path.join(ROOT, 'smoke-output', 'smoke.mp4') : nextExportPath(film);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -279,7 +298,7 @@ ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown }) => {
   const args = ['-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-',
     '-vf', topDown ? 'format=yuv420p' : 'vflip,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', '-f', 'mp4', part];
   const proc = spawn(ffmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
-  job = { proc, file, part, log: '', frames: 0, failed: null };
+  job = { proc, file, part, film, shots, log: '', frames: 0, failed: null };
   proc.stderr.on('data', (d) => { job && (job.log = (job.log + d.toString()).slice(-4000)); });
   proc.on('error', (err) => { if (job) job.failed = err.message; });
   proc.on('close', (code) => { if (job && job.proc === proc && code !== 0) job.failed = job.failed || `FFmpeg stopped (code ${code}).`; });
@@ -308,7 +327,7 @@ ipcMain.handle('export:finish', async (_e, { cancel } = {}) => {
   j.proc.stdin.end();
   const code = await closed;
   let ok = code === 0 && !j.failed;
-  if (ok) { try { fs.renameSync(j.part, j.file); } catch (e) { ok = false; j.failed = `Couldn't save the video: ${e.message}`; } }
+  if (ok) { try { fs.renameSync(j.part, j.file); if (j.shots && !SMOKE) saveScenes(j.file, j.film, j.shots); } catch (e) { ok = false; j.failed = `Couldn't save the video: ${e.message}`; } }
   if (!ok) { try { fs.unlinkSync(j.part); } catch { /* nothing to tidy */ } }
   return { ok, file: j.file, frames: j.frames, error: ok ? null : (j.failed || j.log.split('\n').filter(Boolean).slice(-3).join(' ')), exports: listExports() };
 });
