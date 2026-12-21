@@ -56,9 +56,14 @@ jobs:
             dist/*.dmg
             dist/*.AppImage
           if-no-files-found: error
+      - name: Fill in the release description
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: sed "s/{{VERSION}}/${GITHUB_REF_NAME#v}/g" .github/release-notes.md > release-notes.md
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             dist/*.exe
             dist/*.dmg
