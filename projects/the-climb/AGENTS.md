@@ -50,6 +50,9 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `children` | group | list of objects positioned relative to the group |
 | `animate` | all | `{ to: [x, y, z], start: 0, end: 10 }` moves the object from `position` to `to` between those film times |
 | `animate.path` | all | a list of points `{ t: 12, at: [x, y, z], rotation: [x, y, z] }`: the object passes through each `at` at film time `t` (steady speed between points) and turns to each `rotation` (eased). A point may have just `at` or just `rotation`. |
+| `walk` | a group with `animate` | Metres covered in two steps (about `1.2`). Limbs inside the group that have `swing` move in time with the distance walked, and stop when the group stops. |
+| `swing` | limbs inside a walking group | `[from, to]` in degrees: tips the part forward and back around its own `position` while walking (positive = towards -z). `rotation` is its pose when standing still. Use a `group` placed at the hip, knee or shoulder. |
+| `phase` | with `swing` | `0`-`1`: where in the step it starts. Give the left and right legs `0` and `0.5`; each arm matches the opposite leg. |
 
 Build anything from these: a car is a group of boxes plus cylinder wheels (`rotation: [90, 0, 0]`),
 a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinder body, sphere head).

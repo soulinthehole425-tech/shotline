@@ -22,13 +22,15 @@ const across = (r, p, d) => (r ? lerp(r[0], r[1], p) : d);
 function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 // Smooth wobble for wind-shaken cameras.
 const wobble = (t, s) => Math.sin(t * 13.1 + s) * 0.5 + Math.sin(t * 7.3 + s * 2.1) * 0.3 + Math.sin(t * 23.7 + s * 3.7) * 0.2;
-const SNOW_MAX = 26000, SNOW_BOX = 36;
+const SNOW_MAX = 40000, SNOW_BOX = 28;
+const WIND_SPEED = 16; // metres per second at wind: 1
+const JUMP = 8; // moving faster than this (m/s) is a cut in position, not walking
 const STORM = new THREE.Color('#b7bfc9'); // storm air: a little darker than the flakes, so the snow reads
 
 export function setupRenderer(renderer) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   return renderer;
 }
 
@@ -46,6 +48,70 @@ function samplePath(keys, prop, t, eased) {
   }
   return prev ? prev[prop] : null;
 }
+
+// How far something on a path has walked by time t, in metres. Jumps don't count as steps.
+function walked(a, t) {
+  if (!a.path) {
+    const d = a.from.distanceTo(a.to), span = a.end - a.start;
+    return span > 0 && d / span <= JUMP ? d * clamp01((t - a.start) / span) : 0;
+  }
+  let sum = 0, prev = null;
+  for (const k of a.path) {
+    if (!k.at) continue;
+    if (prev && t > prev.t) {
+      const d = Math.hypot(k.at[0] - prev.at[0], k.at[1] - prev.at[1], k.at[2] - prev.at[2]), span = k.t - prev.t;
+      if (span > 0 && d / span <= JUMP) sum += d * clamp01((t - prev.t) / span);
+    }
+    prev = k;
+  }
+  return sum;
+}
+
+const SNOW_VERT = `
+attribute vec3 flake; attribute vec2 misc;
+uniform vec3 cam, drift, vel; uniform float time, fallT, windK, box, shutter, vis, px;
+varying vec2 vQ; varying float vA, vCap;
+void main() {
+  float sway = sin(time * 1.3 + misc.y) * 0.6 * (1.0 - 0.7 * windK);
+  vec3 p = flake + drift + vec3(sway, -misc.x * fallT, sway * 0.5);
+  p = mod(p - cam + box * 0.5, box) - box * 0.5 + cam;
+  vec3 v = vel - vec3(0.0, misc.x * (1.0 + windK), 0.0);
+  vec4 a = viewMatrix * vec4(p, 1.0), b = viewMatrix * vec4(p - v * shutter, 1.0);
+  float d = length(a.xyz);
+  vQ = position.xy; vA = 0.0; vCap = 1.0;
+  if (a.z > -0.4 || b.z > -0.4) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec4 ca = projectionMatrix * a, cb = projectionMatrix * b;
+  float aspect = projectionMatrix[1][1] / projectionMatrix[0][0];
+  vec2 k = vec2(aspect, 1.0), na = ca.xy / ca.w * k, nb = cb.xy / cb.w * k, dir = na - nb;
+  float len = length(dir); dir = len > 1e-5 ? dir / len : vec2(0.0, 1.0);
+  float r = (0.012 + 0.014 * fract(misc.y * 7.0)) * projectionMatrix[1][1] / -a.z;
+  float rr = max(r, px * 1.1); // never thinner than about a pixel; fade instead
+  vec2 at = mix(nb - dir * rr, na + dir * rr, position.y * 0.5 + 0.5) + vec2(-dir.y, dir.x) * position.x * rr;
+  gl_Position = vec4(at / k * ca.w, ca.z, ca.w);
+  vCap = rr / (len * 0.5 + rr); // rounded ends: a still flake is a dot, a fast one a streak
+  vA = min(1.0, r / rr) * smoothstep(0.5, 1.6, d) * (1.0 - smoothstep(box * 0.35, box * 0.5, d)) * exp(-d / (vis * 0.9));
+}`;
+const SNOW_FRAG = `
+uniform vec3 tint; varying vec2 vQ; varying float vA, vCap;
+void main() {
+  float a = vA * (1.0 - smoothstep(0.2, 1.0, length(vec2(vQ.x, max(0.0, (abs(vQ.y) - 1.0 + vCap) / vCap)))));
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(tint, a);
+  #include <colorspace_fragment>
+}`;
+// Sheets of blown snow sweeping across the frame in strong wind.
+const GUST_FRAG = `
+uniform vec3 tint; uniform vec2 dir; uniform float aspect, moved, strength; varying vec2 vQ;
+float hash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  vec2 q = vQ * vec2(aspect, 1.0);
+  float a = dot(q, dir), b = dot(q, vec2(-dir.y, dir.x));
+  float n = noise(vec2(a * 0.9 - moved * 0.16, b * 2.2)) * 0.6 + noise(vec2(a * 2.0 - moved * 0.34, b * 6.0) + 17.0) * 0.4;
+  gl_FragColor = vec4(tint, strength * smoothstep(0.35, 0.8, n));
+  #include <colorspace_fragment>
+}`;
 
 export class Stage {
   constructor() {
@@ -78,18 +144,26 @@ export class Stage {
 
     // Snow: flakes in a box that travels with the camera. Each flake's place is worked out from film time,
     // so scrubbing, previews and exports always show the same snowfall.
-    const r = rng(7);
-    this.flakes = new Float32Array(SNOW_MAX * 5); // start x, y, z, fall speed, sway phase
-    for (let i = 0; i < SNOW_MAX; i++) { const o = i * 5; this.flakes[o] = r() * SNOW_BOX; this.flakes[o + 1] = r() * SNOW_BOX; this.flakes[o + 2] = r() * SNOW_BOX; this.flakes[o + 3] = 1.4 + r() * 1.6; this.flakes[o + 4] = r() * 6.28; }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SNOW_MAX * 3), 3));
-    const dot = document.createElement('canvas'); dot.width = dot.height = 32;
-    const g = dot.getContext('2d'), grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
-    grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.45, 'rgba(255,255,255,0.8)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad; g.fillRect(0, 0, 32, 32);
-    this.snow = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.13, map: new THREE.CanvasTexture(dot), transparent: true, depthWrite: false, color: '#ffffff' }));
-    this.snow.frustumCulled = false;
-    this.scene.add(this.snow);
+    const r = rng(7), start = new Float32Array(SNOW_MAX * 3), misc = new Float32Array(SNOW_MAX * 2); // misc: fall speed, sway phase
+    for (let i = 0; i < SNOW_MAX; i++) { for (let k = 0; k < 3; k++) start[i * 3 + k] = r() * SNOW_BOX; misc[i * 2] = 1.4 + r() * 1.6; misc[i * 2 + 1] = r() * 6.28; }
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.setAttribute('flake', new THREE.InstancedBufferAttribute(start, 3));
+    geo.setAttribute('misc', new THREE.InstancedBufferAttribute(misc, 2));
+    const u = (value) => ({ value });
+    this.snow = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: SNOW_VERT, fragmentShader: SNOW_FRAG,
+      uniforms: { cam: u(new THREE.Vector3()), drift: u(new THREE.Vector3()), vel: u(new THREE.Vector3()), tint: u(new THREE.Color()), time: u(0), fallT: u(0), windK: u(0), box: u(SNOW_BOX), shutter: u(1 / 60), vis: u(1000), px: u(1 / 500) }
+    }));
+    this.gust = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, depthTest: false, fragmentShader: GUST_FRAG,
+      vertexShader: 'varying vec2 vQ; void main(){ vQ = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      uniforms: { tint: u(new THREE.Color()), dir: u(new THREE.Vector2(1, 0)), aspect: u(1), moved: u(0), strength: u(0) }
+    }));
+    this.snow.frustumCulled = this.gust.frustumCulled = false;
+    this.snow.renderOrder = 5; this.gust.renderOrder = 6;
+    this.scene.add(this.snow, this.gust);
     this.fogColor = new THREE.Color(); this.tmpA = new THREE.Color(); this.tmpB = new THREE.Color();
   }
 
@@ -116,8 +190,8 @@ export class Stage {
   build(data) {
     this.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
     this.root.clear();
-    this.animated = []; this.byId.clear();
-    const make = (o, parent) => {
+    this.animated = []; this.limbs = []; this.byId.clear();
+    const make = (o, parent, walker = null) => {
       let node;
       if (o.shape === 'group') node = new THREE.Group();
       else {
@@ -137,7 +211,9 @@ export class Stage {
       this.byId.set(o.id, node);
       if (o.animate && o.animate.path) this.animated.push({ node, path: o.animate.path, rest: o.rotation });
       else if (o.animate) this.animated.push({ node, from: V(o.position), to: V(o.animate.to), start: o.animate.start, end: o.animate.end });
-      (o.children || []).forEach((c) => make(c, node));
+      if (o.walk && o.animate) walker = { move: this.animated[this.animated.length - 1], stride: o.walk };
+      if (o.swing && walker) this.limbs.push({ node, walker, rest: o.rotation[0], swing: o.swing, phase: o.phase });
+      (o.children || []).forEach((c) => make(c, node, walker));
       parent.add(node);
     };
     data.objects.forEach((o) => make(o, this.root));
@@ -156,6 +232,12 @@ export class Stage {
       }
       const p = a.end > a.start ? clamp01((t - a.start) / (a.end - a.start)) : 1;
       a.node.position.lerpVectors(a.from, a.to, p);
+    }
+    // Limbs swing with the distance walked, so feet keep pace with the ground and settle when the walker stops.
+    for (const l of this.limbs) {
+      const m = l.walker.move, speed = (walked(m, t + 0.2) - walked(m, t - 0.2)) / 0.4;
+      const [lo, hi] = l.swing, s = Math.sin((walked(m, t) / l.walker.stride + l.phase) * Math.PI * 2);
+      l.node.rotation.x = lerp(l.rest, (lo + hi) / 2 + (hi - lo) / 2 * s, clamp01(speed / 0.5)) * Math.PI / 180;
     }
     this.root.updateMatrixWorld(true);
   }
@@ -227,7 +309,7 @@ export class Stage {
     this.frameShot(camera, shot, at.local, aspect, t, w.wind);
     this.sky.position.copy(camera.position);
     this.weather(preset, w);
-    this.updateSnow(camera.position, t, w);
+    this.updateSnow(camera, t, w, aspect);
     return at;
   }
 
@@ -247,26 +329,42 @@ export class Stage {
     this.sun.intensity = p.sunI * (1 - 0.6 * white);
   }
 
-  updateSnow(cam, t, w) {
+  // Wind added up over film time, so snow keeps moving smoothly while the wind rises or drops.
+  windSum(t) {
+    let sum = 0, start = 0;
+    for (const s of this.data.shots) {
+      const q = clamp01((t - start) / s.length);
+      if (s.wind) sum += s.length * (s.wind[0] * q + (s.wind[1] - s.wind[0]) * q * q / 2);
+      start += s.length;
+      if (t < start) break;
+    }
+    return sum;
+  }
+
+  updateSnow(camera, t, w, aspect) {
     const count = Math.round(SNOW_MAX * clamp01(w.snow));
     this.snow.visible = count > 0;
+    const power = clamp01((w.snow * w.wind - 0.2) / 0.6);
+    this.gust.visible = power > 0;
     if (!count) return;
-    const d = this.data.windDir || [0.3, 0, 1], len = Math.hypot(d[0], d[2]) || 1;
-    const push = w.wind * 16, wx = (d[0] / len) * push, wz = (d[2] / len) * push;
-    const arr = this.snow.geometry.attributes.position.array, f = this.flakes, B = SNOW_BOX, h = B / 2;
-    const wrap = (v, c) => { const r = (((v - c + h) % B) + B) % B; return c - h + r; };
-    for (let i = 0; i < count; i++) {
-      const o = i * 5, fall = f[o + 3], sway = Math.sin(t * 1.3 + f[o + 4]) * 0.6;
-      arr[i * 3] = wrap(f[o] + wx * t + sway, cam.x);
-      arr[i * 3 + 1] = wrap(f[o + 1] - fall * (1 + w.wind) * t, cam.y);
-      arr[i * 3 + 2] = wrap(f[o + 2] + wz * t + sway * 0.5, cam.z);
-    }
-    this.snow.geometry.attributes.position.needsUpdate = true;
-    this.snow.geometry.setDrawRange(0, count);
+    const d = this.data.windDir || [0.3, 0, 1], len = Math.hypot(d[0], d[2]) || 1, sum = this.windSum(t);
+    const u = this.snow.material.uniforms, dim = { night: 0.5, 'blue-hour': 0.7 }[this.lightingName] || 1;
+    u.cam.value.copy(camera.position);
+    u.vel.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * w.wind);
+    u.drift.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * sum);
+    u.time.value = t; u.fallT.value = t + sum; u.windK.value = w.wind; u.vis.value = w.vis ?? 1000;
+    u.tint.value.setScalar(dim);
+    this.snow.geometry.instanceCount = count;
+    const g = this.gust.material.uniforms, v = u.vel.value.clone().transformDirection(camera.matrixWorldInverse);
+    const l = Math.hypot(v.x, v.y);
+    g.dir.value.set(l > 0.05 ? v.x / l : 1, l > 0.05 ? v.y / l : 0);
+    g.aspect.value = aspect; g.moved.value = WIND_SPEED * sum; g.strength.value = power * 0.5;
+    g.tint.value.set('#eef1f4').multiplyScalar(dim);
   }
 
   draw(renderer, camera) {
     renderer.toneMappingExposure = this.exposure || 1;
+    this.snow.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);
     renderer.render(this.scene, camera);
   }
 }

@@ -65,6 +65,15 @@ function parseScene(text) {
     if (shape === 'sphere') out.radius = num(o.radius, 1);
     if (shape === 'cylinder' || shape === 'cone') { out.radius = num(o.radius, 1); out.height = num(o.height, 2); }
     if (shape === 'cylinder') out.top = num(o.top, out.radius);
+    // Walking: the moving group has walk (metres per two steps); limbs inside it have swing: [back, forward] in degrees.
+    if (o.walk != null) {
+      if (typeof o.walk === 'number' && o.walk > 0.05) out.walk = o.walk;
+      else warnings.push(`${where} (${id}): walk must be the metres covered in two steps, like 1.2.`);
+    }
+    if (o.swing != null) {
+      if (Array.isArray(o.swing) && o.swing.length === 2 && o.swing.every((n) => typeof n === 'number' && Number.isFinite(n))) { out.swing = o.swing; out.phase = num(o.phase, 0); }
+      else warnings.push(`${where} (${id}): swing must be [from, to] in degrees.`);
+    }
     if (o.animate) {
       const a = o.animate;
       if (Array.isArray(a.path)) {

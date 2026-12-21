@@ -77,7 +77,7 @@ function drawFrame() {
 let lastNow = performance.now();
 function tick(now) {
   const dt = Math.min(0.1, (now - lastNow) / 1000); lastNow = now;
-  if (state.scene && !state.exp.active) {
+  if (state.scene && !state.exp.active && !state.viewing) {
     if (state.playing) {
       state.t += dt;
       if (state.t >= totalLength()) { state.t = 0; state.playing = false; renderTransport(); }
@@ -231,6 +231,11 @@ function showInViewport(name, autoplay = true) {
       : `<video id="renderVideo" controls ${autoplay ? 'autoplay' : ''} preload="metadata" src="${src}"></video>`) +
     `<div class="rv-bar"><span class="rv-name mono">${esc(x.name)}</span><button class="rv-back" data-a="close-view">Back to live preview</button></div>`;
   el.hidden = false;
+  const vid = $('renderVideo');
+  if (vid) vid.addEventListener('error', () => {
+    if (state.viewing !== name || el.querySelector('.rv-error')) return;
+    el.insertAdjacentHTML('beforeend', '<div class="rv-error" role="alert">This video can\'t be played here. It may still be saving: wait a moment and click it again, or use “Open in video player”.</div>');
+  });
   $('viewChip').hidden = true;
   renderTransport();
 }
@@ -443,6 +448,14 @@ document.addEventListener('pointerdown', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.target.closest('input, textarea, select, video') || !state.scene) return;
   const frame = 1 / state.scene.fps;
+  // While a render is open, the keys control that video, never the film behind it.
+  if (state.viewing && !state.pop && ev.key !== 'Escape') {
+    const vid = $('renderVideo');
+    if (ev.code === 'Space') { ev.preventDefault(); if (vid) { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); } }
+    else if (vid && (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) { vid.pause(); vid.currentTime = Math.max(0, vid.currentTime + (ev.key === 'ArrowRight' ? frame : -frame)); }
+    else if (vid && ev.key === 'Home') vid.currentTime = 0;
+    return;
+  }
   if (ev.code === 'Space') { ev.preventDefault(); state.playing = !state.playing; renderTransport(); }
   else if (ev.key === 'ArrowRight') { state.playing = false; state.t = Math.min(totalLength() - frame, state.t + frame); renderTransport(); }
   else if (ev.key === 'ArrowLeft') { state.playing = false; state.t = Math.max(0, state.t - frame); renderTransport(); }
@@ -644,6 +657,8 @@ function receive(d) {
     scheduleThumbs();
   }
   if (d.changedAt) state.changedAt = d.changedAt;
+  // A new edit shows in the live preview straight away, unless a video is playing.
+  if (d.fresh && state.viewing) { const vid = $('renderVideo'); if (!vid || vid.paused || vid.ended) closeViewport(); }
   if (d.fresh) { state.freshId = d.fresh; state.flashUntil = Date.now() + 2000; setTimeout(() => { renderHeader(); renderSide(); }, 2100); }
   renderAll();
   layoutViewport();
@@ -747,6 +762,17 @@ async function smoke() {
     const loaded = shown && vid && await new Promise((r) => { if (vid.readyState >= 1) return r(true); vid.onloadedmetadata = () => r(true); vid.onerror = () => r(false); setTimeout(() => r(false), 5000); });
     step('new render shown in Renders tab', { shown, loaded, size: vid ? `${vid.videoWidth}x${vid.videoHeight}` : null }, !!(shown && loaded && vid.videoWidth > 0));
     if (vid) { vid.currentTime = 1; await sleep(600); }
+    step('jump within a video', vid && vid.currentTime, !!vid && Math.abs(vid.currentTime - 1) < 0.3);
+    // What's on top in the middle of the big preview?
+    const onTop = () => { const b = $('viewport').getBoundingClientRect(), e = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return e && e.id; };
+    const over = onTop();
+    const shots0 = state.scene.shots.length;
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); await sleep(400);
+    step('Delete key ignored while watching', state.scene.shots.length, state.scene.shots.length === shots0);
+    document.querySelector('.thumb[data-i="0"]').click(); await sleep(200);
+    const live = onTop();
+    document.querySelector(`[data-a="play-render"][data-v="${fakeName}"]`).click(); await sleep(600);
+    step('click a shot, then a video', { over, live, again: onTop() }, over === 'renderVideo' && live === 'view' && onTop() === 'renderVideo');
     step('ui renders', await api.call('smoke:capture', 'ui-renders'));
     // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
     state.pop = 'export'; renderAll();

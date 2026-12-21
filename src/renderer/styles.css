@@ -20,6 +20,8 @@
 }
 
 * { box-sizing: border-box; }
+/* Anything marked hidden stays hidden, even when a rule below gives it a display value. */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); font: 13px/1.4 "Inter", "Segoe UI", system-ui, sans-serif; transition: background-color .25s, color .25s; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -118,6 +120,7 @@ svg { flex: none; }
 .render-view { position: absolute; inset: 0; background: #000; display: flex; flex-direction: column; z-index: 2; }
 .render-view video, .render-view img { flex: 1; min-height: 0; width: 100%; object-fit: contain; display: block; }
 .render-view img { background: #fff; }
+.render-view .rv-error { position: absolute; inset: 0; display: grid; place-items: center; padding: 40px; text-align: center; color: #fff; font-size: 13px; pointer-events: none; }
 .render-view .rv-bar { position: absolute; left: 12px; top: 12px; right: 12px; display: flex; gap: 8px; align-items: center; pointer-events: none; }
 .render-view .rv-bar > * { pointer-events: auto; }
 .render-view .rv-bar { transition: opacity .25s; }
@@ -161,7 +164,7 @@ svg { flex: none; }
 .add-shot { align-self: flex-start; margin-top: 56px; width: 44px; height: 54px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: 20px; box-shadow: 0 2px 6px rgba(20,20,25,.06); }
 
 /* ---------- Popovers ---------- */
-.popover { position: fixed; z-index: 20; width: 340px; padding: 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 12px; }
+.popover { position: fixed; z-index: 20; width: 340px; max-height: calc(100vh - 72px); overflow-y: auto; padding: 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 12px; }
 .popover[hidden] { display: none; }
 .pop-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; }
 .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }

@@ -5,6 +5,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const os = require('os');
+const { Readable } = require('stream');
 const { parseScene, describeChanges, patchText, appendShot, deleteShot } = require('./scene');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -96,6 +97,7 @@ function readScene(initial) {
 function openProject(dir) {
   const file = path.join(dir, 'scene.yaml');
   if (!fs.existsSync(file)) return { ok: false, error: 'That folder has no scene.yaml.' };
+  clearTimeout(project.timer); clearTimeout(project.exportTimer); // nothing left over from the previous film
   if (project.watcher) project.watcher.close();
   if (project.exportWatcher) { project.exportWatcher.close(); project.exportWatcher = null; }
   Object.assign(project, { dir, file, text: '', scene: null, history: [], lastAppWrite: null });
@@ -164,6 +166,22 @@ function watchExports() {
   w.on('error', () => {});
   project.exportWatcher = w;
 }
+// Send a render to the preview. Videos ask for pieces of the file (that's how jumping to a point works), so answer with just that piece.
+const MIME = { '.mp4': 'video/mp4', '.png': 'image/png', '.pdf': 'application/pdf' };
+function serveFile(file, range) {
+  const size = fs.statSync(file).size, m = /^bytes=(\d*)-(\d*)$/.exec(range || '');
+  const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+  let start = 0, end = size - 1, status = 200;
+  if (m && (m[1] || m[2])) {
+    if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); }
+    else start = Math.max(0, size - Number(m[2]));
+    if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+    status = 206; headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  }
+  headers['Content-Length'] = String(size ? end - start + 1 : 0);
+  if (!size) return new Response(null, { status: 200, headers });
+  return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status, headers });
+}
 // Film projects Shotline knows about: every folder with a scene.yaml in projects/, plus the open one.
 function listProjects() {
   const base = projectsDir();
@@ -191,6 +209,7 @@ ipcMain.handle('app:init', () => ({
 }));
 // Every change the app makes goes through here, so a broken or locked file gives a clear message instead of failing silently.
 function safeWrite(make, label) {
+  readScene(false); // pick up an edit saved a moment ago, so this change never overwrites it
   if (parseScene(project.text).errors.length) return { ok: false, error: "scene.yaml has a mistake in it, so Shotline can't change it yet. Fix the error shown above first (or ask your AI to)." };
   try { writeScene(make(), label); return { ok: true }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -255,10 +274,12 @@ ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown }) => {
   if (job) return { ok: false, error: 'An export is already running.' };
   const file = SMOKE ? path.join(ROOT, 'smoke-output', 'smoke.mp4') : nextExportPath(film);
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  // FFmpeg writes to a .part file that gets its real name when finished, so a half-made video never shows up as a render.
+  const part = `${file}.part`;
   const args = ['-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-',
-    '-vf', topDown ? 'format=yuv420p' : 'vflip,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', file];
+    '-vf', topDown ? 'format=yuv420p' : 'vflip,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', '-f', 'mp4', part];
   const proc = spawn(ffmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
-  job = { proc, file, log: '', frames: 0, failed: null };
+  job = { proc, file, part, log: '', frames: 0, failed: null };
   proc.stderr.on('data', (d) => { job && (job.log = (job.log + d.toString()).slice(-4000)); });
   proc.on('error', (err) => { if (job) job.failed = err.message; });
   proc.on('close', (code) => { if (job && job.proc === proc && code !== 0) job.failed = job.failed || `FFmpeg stopped (code ${code}).`; });
@@ -276,17 +297,19 @@ ipcMain.handle('export:frame', async (_e, data) => {
     });
     if (j.failed || j.proc.exitCode !== null) return { ok: false, error: j.failed || 'FFmpeg stopped unexpectedly.' };
   }
-  job.frames++;
+  j.frames++;
   return { ok: true };
 });
 ipcMain.handle('export:finish', async (_e, { cancel } = {}) => {
   if (!job) return { ok: false };
   const j = job; job = null;
   const closed = j.proc.exitCode !== null || j.proc.signalCode !== null ? Promise.resolve(j.proc.exitCode) : new Promise((r) => j.proc.once('close', r));
-  if (cancel) { j.proc.kill(); await closed; try { fs.unlinkSync(j.file); } catch { /* not written yet */ } return { ok: false, cancelled: true }; }
+  if (cancel) { j.proc.kill(); await closed; try { fs.unlinkSync(j.part); } catch { /* not written yet */ } return { ok: false, cancelled: true }; }
   j.proc.stdin.end();
   const code = await closed;
-  const ok = code === 0 && !j.failed;
+  let ok = code === 0 && !j.failed;
+  if (ok) { try { fs.renameSync(j.part, j.file); } catch (e) { ok = false; j.failed = `Couldn't save the video: ${e.message}`; } }
+  if (!ok) { try { fs.unlinkSync(j.part); } catch { /* nothing to tidy */ } }
   return { ok, file: j.file, frames: j.frames, error: ok ? null : (j.failed || j.log.split('\n').filter(Boolean).slice(-3).join(' ')), exports: listExports() };
 });
 
@@ -367,7 +390,7 @@ app.whenReady().then(() => {
       const name = path.basename(rel);
       const file = path.join(rendersDir(), name);
       if (!listExports().some((x) => x.name === name || x.preview === name) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
-      return net.fetch(pathToFileURL(file).toString(), { headers: req.headers });
+      return serveFile(file, req.headers.get('range'));
     }
     const full = path.normalize(path.join(ROOT, rel));
     if (!full.startsWith(ROOT + path.sep)) return new Response('Not found', { status: 404 });

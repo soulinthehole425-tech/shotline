@@ -21,4 +21,4 @@ xattr -cr /Applications/Shotline.app
 
 **Linux:** make the `.AppImage` executable (right-click → Properties → Allow executing, or `chmod +x Shotline-*.AppImage`) and double-click it.
 
-Your films go in **Documents/Shotline/Projects** (two sample films are added the first time) and your renders in **Documents/Shotline/Renders**.
+Your films go in **Documents/Shotline/Projects** (three sample films are added the first time) and your renders in **Documents/Shotline/Renders**.

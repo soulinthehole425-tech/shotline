@@ -47,32 +47,89 @@ objects:
   - id: climber
     shape: group
     position: [0, 209.25, 48]
+    walk: 1.1 # metres covered in two steps; legs and arms below swing in time with it
     animate:
-      path: # he slows down as the storm gets worse, reaches the top at 37.5s, then turns to face the view
+      path: # he slows down as the storm gets worse; at the 38s cut he's on top, then turns to face the view
         - {t: 0, at: [0, 209.25, 48], rotation: [0, 0, 0]}
         - {t: 13, at: [0, 220.02, 34], rotation: [0, 0, 0]}
         - {t: 25, at: [0, 228.48, 23], rotation: [0, 0, 0]}
         - {t: 31, at: [0, 232.33, 18], rotation: [0, 0, 0]}
-        - {t: 36, at: [0, 239.64, 8.5], rotation: [0, 0, 0]}
-        - {t: 37.5, at: [0, 240.02, 2], rotation: [0, 0, 0]}
+        - {t: 37.99, at: [0, 236.56, 12.5], rotation: [0, 0, 0]}
+        - {t: 38, at: [0, 240.02, 2], rotation: [0, 0, 0]}
         - {t: 38.4, rotation: [0, 0, 0]}
         - {t: 39.8, rotation: [0, -120, 0]}
     children:
-      - {id: boot-l, shape: box, position: [-0.12, 0.06, -0.04], size: [0.15, 0.12, 0.3], color: "#3a2a20"}
-      - {id: boot-r, shape: box, position: [0.12, 0.06, -0.04], size: [0.15, 0.12, 0.3], color: "#3a2a20"}
-      - {id: leg-l, shape: cylinder, position: [-0.12, 0.5, 0], radius: 0.09, height: 0.8, color: "#2c3340"}
-      - {id: leg-r, shape: cylinder, position: [0.12, 0.5, 0], radius: 0.09, height: 0.8, color: "#2c3340"}
+      - id: leg-l
+        shape: group
+        position: [-0.12, 0.9, 0]
+        swing: [-2, 42]
+        phase: 0
+        children:
+          - {id: thigh-l, shape: cylinder, position: [0, -0.21, 0], radius: 0.095, height: 0.46, color: "#2c3340"}
+          - id: knee-l
+            shape: group
+            position: [0, -0.42, 0]
+            swing: [-56, 0]
+            phase: 0.65
+            children:
+              - {id: shin-l, shape: cylinder, position: [0, -0.2, 0], radius: 0.08, height: 0.42, color: "#2c3340"}
+              - {id: boot-l, shape: box, position: [0, -0.42, -0.04], size: [0.15, 0.12, 0.3], color: "#3a2a20"}
+      - id: leg-r
+        shape: group
+        position: [0.12, 0.9, 0]
+        swing: [-2, 42]
+        phase: 0.5
+        children:
+          - {id: thigh-r, shape: cylinder, position: [0, -0.21, 0], radius: 0.095, height: 0.46, color: "#2c3340"}
+          - id: knee-r
+            shape: group
+            position: [0, -0.42, 0]
+            swing: [-56, 0]
+            phase: 0.15
+            children:
+              - {id: shin-r, shape: cylinder, position: [0, -0.2, 0], radius: 0.08, height: 0.42, color: "#2c3340"}
+              - {id: boot-r, shape: box, position: [0, -0.42, -0.04], size: [0.15, 0.12, 0.3], color: "#3a2a20"}
       - {id: jacket, shape: box, position: [0, 1.22, 0], size: [0.52, 0.66, 0.32], color: "#d23a2c"}
-      - {id: arm-l, shape: cylinder, position: [-0.33, 1.2, -0.06], radius: 0.07, height: 0.6, rotation: [-18, 0, 4], color: "#c13428"}
-      - {id: arm-r, shape: cylinder, position: [0.33, 1.2, -0.06], radius: 0.07, height: 0.6, rotation: [-18, 0, -4], color: "#c13428"}
-      - {id: glove-l, shape: sphere, position: [-0.35, 0.92, -0.16], radius: 0.07, color: "#1d1f24"}
-      - {id: glove-r, shape: sphere, position: [0.35, 0.92, -0.16], radius: 0.07, color: "#1d1f24"}
+      - id: arm-l
+        shape: group
+        position: [-0.33, 1.48, 0]
+        rotation: [25, 0, 0]
+        swing: [5, 50]
+        phase: 0.5
+        children:
+          - {id: upper-arm-l, shape: cylinder, position: [0, -0.15, 0], radius: 0.075, height: 0.34, color: "#c13428"}
+          - {id: forearm-l, shape: cylinder, position: [0, -0.38, -0.1], rotation: [40, 0, 0], radius: 0.065, height: 0.32, color: "#c13428"}
+          - {id: glove-l, shape: sphere, position: [0, -0.5, -0.21], radius: 0.075, color: "#1d1f24"}
+          - id: grip-l # keeps the pole pointing at the ground while the arm swings
+            shape: group
+            position: [0, -0.5, -0.21]
+            rotation: [-35, 0, 0]
+            swing: [-60, -15]
+            phase: 0.0
+            children:
+              - {id: pole-l, shape: cylinder, position: [0, -0.4, 0], radius: 0.014, height: 1.05, color: "#9aa0a6"}
+      - id: arm-r
+        shape: group
+        position: [0.33, 1.48, 0]
+        rotation: [25, 0, 0]
+        swing: [5, 50]
+        phase: 0.0
+        children:
+          - {id: upper-arm-r, shape: cylinder, position: [0, -0.15, 0], radius: 0.075, height: 0.34, color: "#c13428"}
+          - {id: forearm-r, shape: cylinder, position: [0, -0.38, -0.1], rotation: [40, 0, 0], radius: 0.065, height: 0.32, color: "#c13428"}
+          - {id: glove-r, shape: sphere, position: [0, -0.5, -0.21], radius: 0.075, color: "#1d1f24"}
+          - id: grip-r # keeps the pole pointing at the ground while the arm swings
+            shape: group
+            position: [0, -0.5, -0.21]
+            rotation: [-35, 0, 0]
+            swing: [-60, -15]
+            phase: 0.5
+            children:
+              - {id: pole-r, shape: cylinder, position: [0, -0.4, 0], radius: 0.014, height: 1.05, color: "#9aa0a6"}
       - {id: pack, shape: box, position: [0, 1.28, 0.27], size: [0.44, 0.58, 0.24], color: "#e2a52e"}
       - {id: collar, shape: cylinder, position: [0, 1.57, 0], radius: 0.1, height: 0.08, color: "#c13428"}
       - {id: head, shape: sphere, position: [0, 1.7, 0], radius: 0.13, color: "#dfae8c"}
       - {id: goggles, shape: box, position: [0, 1.73, -0.12], size: [0.22, 0.06, 0.04], color: "#222a33"}
-      - {id: pole-l, shape: cylinder, position: [-0.42, 0.62, -0.2], radius: 0.01, height: 1.3, rotation: [-14, 0, 0], color: "#9aa0a6"}
-      - {id: pole-r, shape: cylinder, position: [0.42, 0.62, -0.2], radius: 0.01, height: 1.3, rotation: [-14, 0, 0], color: "#9aa0a6"}
 
   # --- His orange beanie: rides on his head, then the wind rips it away at 27s ---
   - id: hat
@@ -467,12 +524,12 @@ shots:
     length: 6
     lens: 35
     follow: climber
-    camera: [4, 2, 1.5]
-    target: [0, 1.6, -0.6]
+    camera: [5.6, 2.1, 2.4]
+    target: [0, 1.2, -0.6]
     move: static
-    snow: 0.85
-    wind: [0.75, 0.95]
-    visibility: 40
+    snow: 0.95
+    wind: [0.85, 1]
+    visibility: [60, 45]
 
   - name: Swallowed by the storm # whiteout: he disappears
     length: 7
