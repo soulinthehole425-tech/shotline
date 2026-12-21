@@ -78,7 +78,7 @@ exports a 2-second MP4 into `smoke-output/`. Add `-- --bench` to time a full 108
 - **Windows:** run `npm run dist:win`. The installer appears as `dist\Shotline-Setup-<version>.exe`. Copy it to any
   Windows PC and run it; it adds Start-menu and desktop shortcuts.
 - **Mac and Linux:** each system has to build its own installer (FFmpeg is different on each), so the
-  `.github/workflows/build.yml` workflow builds all three on GitHub: open the repo's **Actions** tab, pick
+  `.github/workflows/build.yml` workflow builds them on GitHub (Windows, Mac with Apple chip, Mac with Intel chip, Linux): open the repo's **Actions** tab, pick
   **Build installers**, then **Run workflow**, and download the files when it finishes. Pushing a tag such as
   `v0.1.0` also attaches them to a GitHub Release.
 - When installed, films live in **Documents/Shotline/Projects** (the two sample films are copied there on first

@@ -18,10 +18,17 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: windows
             target: --win
-          - os: macos-latest      # Apple Silicon Macs
-            target: --mac
+          - os: macos-latest
+            name: mac-apple-chip    # M1 and newer
+            target: --mac --arm64
+          - os: macos-latest
+            name: mac-intel         # Intel Macs: same machine, Intel Electron and Intel FFmpeg
+            target: --mac --x64
+            ffmpeg_arch: x64
           - os: ubuntu-latest
+            name: linux
             target: --linux
     runs-on: ${{ matrix.os }}
     steps:
@@ -31,12 +38,19 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Swap in the Intel FFmpeg
+        if: matrix.ffmpeg_arch
+        run: |
+          rm -f node_modules/ffmpeg-static/ffmpeg
+          npm_config_arch=${{ matrix.ffmpeg_arch }} node node_modules/ffmpeg-static/install.js
+          file node_modules/ffmpeg-static/ffmpeg
+          file node_modules/ffmpeg-static/ffmpeg | grep -q x86_64
       - run: npx electron-builder ${{ matrix.target }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - uses: actions/upload-artifact@v4
         with:
-          name: shotline-${{ runner.os }}
+          name: shotline-${{ matrix.name }}
           path: |
             dist/*.exe
             dist/*.dmg
