@@ -43,6 +43,7 @@ function parseScene(text) {
     lighting: LIGHTING.includes(raw.lighting) ? raw.lighting : 'golden-hour',
     windDir: isVec3(raw.wind_dir) ? raw.wind_dir : [0.3, 0, 1],
     bloom: unit(raw.bloom) ?? 0.4,
+    fill: raw.fill == null ? 1 : Math.min(8, Math.max(0, num(raw.fill, 1))), // how much soft light reaches the shadows
     objects: [],
     shots: []
   };
@@ -65,6 +66,11 @@ function parseScene(text) {
       color: typeof o.color === 'string' ? o.color : '#888888',
       glow: o.glow === true ? 1 : typeof o.glow === 'number' && o.glow > 0 ? Math.min(10, o.glow) : 0
     };
+    // Light cast on things nearby: light = strength, reach = how many metres it carries.
+    if (o.light != null) {
+      if (typeof o.light === 'number' && o.light > 0) { out.light = Math.min(5000, o.light); out.reach = Math.max(0.1, num(o.reach, 12)); }
+      else if (o.light !== 0) warnings.push(`${where} (${id}): light must be a number like 20.`);
+    }
     // How the surface looks.
     if (o.finish != null) { if (FINISHES.includes(o.finish)) out.finish = o.finish; else warnings.push(`${where} (${id}): unknown finish "${o.finish}". Use ${FINISHES.join(', ')}.`); }
     if (o.texture != null) { if (TEXTURES.includes(o.texture)) out.texture = o.texture; else warnings.push(`${where} (${id}): unknown texture "${o.texture}". Use ${TEXTURES.join(', ')}.`); }
@@ -104,6 +110,7 @@ function parseScene(text) {
       if (o.height != null) out.height = Math.max(0.01, num(o.height, 1.8));
       if (o.scale != null) out.scale = isVec3(o.scale) ? o.scale : Math.max(0.0001, num(o.scale, 1));
       if (typeof o.clip === 'string' || (typeof o.clip === 'number' && o.clip >= 0)) out.clip = o.clip;
+      if (o.keep_origin === true) out.keepOrigin = true; // place the file by its own zero point instead of by its feet
       if (o.clip_speed != null) out.clip_speed = num(o.clip_speed, 1);
     }
     if (shape === 'sphere') out.radius = num(o.radius, 1);
@@ -162,6 +169,20 @@ function parseScene(text) {
       focus: typeof s.focus === 'string' || (typeof s.focus === 'number' && s.focus > 0) ? s.focus : null,
       blur: unit(s.blur)
     };
+    // Camera work beyond the named moves: glide to another spot, aim or lens; tilt the frame; shake on impact.
+    if (isVec3(s.camera_to)) shot.cameraTo = s.camera_to;
+    if (isVec3(s.target_to)) shot.targetTo = s.target_to;
+    if (s.lens_to != null) shot.lensTo = Math.min(400, Math.max(8, num(s.lens_to, shot.lens)));
+    if (s.glide != null) { if (['smooth', 'steady'].includes(s.glide)) shot.glide = s.glide; else warnings.push(`${where}: glide must be smooth or steady.`); }
+    if (s.roll != null) shot.roll = ramp(s.roll, -180, 180);
+    if (s.shake != null) shot.shake = ramp(s.shake, 0, 1);
+    if (s.split != null) { // a second camera for the bottom half of the frame
+      const q = s.split;
+      if (q && isVec3(q.camera) && isVec3(q.target)) shot.split = { camera: q.camera, target: q.target, cameraTo: isVec3(q.camera_to) ? q.camera_to : null, targetTo: isVec3(q.target_to) ? q.target_to : null, lens: Math.min(400, Math.max(8, num(q.lens, shot.lens))), lensTo: null, roll: null };
+      else warnings.push(`${where}: split needs its own camera: [x, y, z] and target: [x, y, z].`);
+    }
+    for (const k of ['camera_to', 'target_to']) if (s[k] != null && !isVec3(s[k])) warnings.push(`${where}: ${k} must be [x, y, z].`);
+    for (const k of ['roll', 'shake']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);
     if (s.focus != null && shot.focus == null) warnings.push(`${where}: focus must be an object id or a distance in metres.`);
     if (typeof shot.focus === 'string' && !ids.has(shot.focus)) warnings.push(`${where}: focus "${shot.focus}" doesn't match any object id.`);
     for (const k of ['snow', 'rain', 'wind', 'visibility']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);

@@ -5,6 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -194,6 +195,10 @@ const loadModel = (url) => { if (!modelFiles.has(url)) modelFiles.set(url, gltf.
 // ---------- Finishing: soft contact shadows, glow, depth of field ----------
 const FX = 1; // sky, sun and snow are drawn, but left out of shadowing and focus
 const pipes = new WeakMap(); // one set of effects per drawing surface
+// A light almost touching a shiny surface can blow a pixel up to infinity, and the glow pass then spreads it over the whole
+// frame as black. This keeps every pixel to a sane brightness first.
+const SANE = { uniforms: { tDiffuse: { value: null } }, vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; float f(float x) { return x >= 0.0 ? min(x, 40.0) : 0.0; } void main() { vec4 c = texture2D(tDiffuse, vUv); gl_FragColor = vec4(f(c.r), f(c.g), f(c.b), 1.0); }' };
 function pipeFor(renderer, scene) {
   let p = pipes.get(renderer);
   if (p) return p;
@@ -207,7 +212,7 @@ function pipeFor(renderer, scene) {
   ao.blendIntensity = 0.9;
   const dof = new BokehPass(scene, solids, { focus: 10, aperture: 0.0002, maxblur: 0.01 });
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.45, 0.5, 2.2);
-  [render, ao, dof, bloom, new OutputPass()].forEach((x) => composer.addPass(x));
+  [render, ao, new ShaderPass(SANE), dof, bloom, new OutputPass()].forEach((x) => composer.addPass(x));
   p = { composer, render, ao, dof, bloom, solids, pmrem: new THREE.PMREMGenerator(renderer), env: new Map(), w: 0, h: 0 };
   pipes.set(renderer, p);
   return p;
@@ -323,7 +328,7 @@ export class Stage {
     this.disc = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.MeshBasicMaterial({ fog: false, toneMapped: false }));
     this.scene.add(this.sky, this.disc);
     this.sky.layers.set(FX); this.disc.layers.set(FX);
-    this.gen = 0; this.ready = Promise.resolve(); this.problems = []; this.mixers = [];
+    this.gen = 0; this.ready = Promise.resolve(); this.problems = []; this.mixers = []; this.lamps = [];
 
     // Snow: flakes in a box that travels with the camera. Each flake's place is worked out from film time,
     // so scrubbing, previews and exports always show the same snowfall.
@@ -368,7 +373,7 @@ export class Stage {
     this.skyMat.uniforms.horizon.value.set(p.horizon);
     this.scene.fog = new THREE.Fog(p.horizon, p.fogNear, p.fogFar);
     this.scene.background = new THREE.Color(p.horizon);
-    this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = p.hemiI * 0.6; // the rest comes from the sky's reflections
+    this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = (p.hemiI * 0.6) * (this.data && this.data.fill != null ? this.data.fill : 1); // the rest comes from the sky's reflections
     this.sun.color.set(p.sun); this.sun.intensity = p.sunI;
     const d = V(p.sunDir).normalize();
     this.sunDir = d;
@@ -388,6 +393,8 @@ export class Stage {
       if (o.material) { for (const k of ['map', 'bumpMap']) if (o.material[k]) o.material[k].dispose(); o.material.dispose(); }
     });
     this.root.clear();
+    for (const l of this.lamps) { this.scene.remove(l.lamp); l.lamp.dispose(); }
+    this.lamps = [];
     this.animated = []; this.limbs = []; this.mixers = []; this.byId.clear();
     this.problems = []; const gen = ++this.gen, pending = [];
     const make = (o, parent, walker = null) => {
@@ -415,6 +422,10 @@ export class Stage {
       else if (o.animate) this.animated.push({ node, from: V(o.position), to: V(o.animate.to), start: o.animate.start, end: o.animate.end });
       if (o.walk && o.animate) walker = { move: this.animated[this.animated.length - 1], stride: o.walk };
       if (o.swing && walker) this.limbs.push({ node, walker, rest: o.rotation[0], swing: o.swing, phase: o.phase });
+      if (o.light) { // lights up what's around it; kept outside the object so it can fade to nothing without being removed
+        const lamp = new THREE.PointLight(o.color, 0, o.reach, 2);
+        this.scene.add(lamp); this.lamps.push({ node, lamp, power: o.light });
+      }
       if (o.shape === 'model') pending.push(this.placeModel(node, o, walker, gen));
       (o.children || []).forEach((c) => make(c, node, walker));
       parent.add(node);
@@ -437,13 +448,14 @@ export class Stage {
       return;
     }
     const m = cloneModel(g.scene);
-    m.traverse((c) => { if (c.isMesh) { c.castShadow = c.receiveShadow = true; c.userData.shared = true; } });
+    m.traverse((c) => { if (c.isMesh) { c.castShadow = c.receiveShadow = true; c.userData.shared = true; if (c.isSkinnedMesh) c.frustumCulled = false; } // a jointed body can travel far from where it was loaded
+      });
     const size = new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3());
     if (o.height) m.scale.multiplyScalar(o.height / Math.max(1e-6, size.y));
     if (o.scale) Array.isArray(o.scale) ? m.scale.multiply(V(o.scale)) : m.scale.multiplyScalar(o.scale);
     m.updateMatrixWorld(true);
     const b = new THREE.Box3().setFromObject(m);
-    m.position.x -= (b.min.x + b.max.x) / 2; m.position.y -= b.min.y; m.position.z -= (b.min.z + b.max.z) / 2;
+    if (!o.keepOrigin) { m.position.x -= (b.min.x + b.max.x) / 2; m.position.y -= b.min.y; m.position.z -= (b.min.z + b.max.z) / 2; }
     node.add(m);
     if (o.clip != null) {
       const list = g.animations || [];
@@ -478,6 +490,11 @@ export class Stage {
     // A model's own animation runs with film time; inside a walking group, one loop of it is two steps.
     for (const m of this.mixers) m.mixer.setTime(m.walker ? walked(m.walker.move, t) / m.walker.stride * m.clip.duration : t * m.speed);
     this.root.updateMatrixWorld(true);
+    // A light sits on its object and grows and fades with the object's size.
+    for (const l of this.lamps) {
+      l.lamp.position.setFromMatrixPosition(l.node.matrixWorld);
+      l.lamp.intensity = l.power * Math.min(1, l.node.matrixWorld.getMaxScaleOnAxis());
+    }
   }
 
   // Which shot is on screen at film time t.
@@ -494,6 +511,9 @@ export class Stage {
   // Place the camera for a shot at its local time.
   frameShot(camera, shot, local, aspect, t = 0, wind = 0) {
     let pos = V(shot.camera), tgt = V(shot.target);
+    const run = clamp01(local / shot.length), glide = shot.glide === 'steady' ? run : ease(run);
+    if (shot.cameraTo) pos.lerp(V(shot.cameraTo), glide);
+    if (shot.targetTo) tgt.lerp(V(shot.targetTo), glide);
     if (shot.follow && this.byId.has(shot.follow)) {
       const w = new THREE.Vector3(); this.byId.get(shot.follow).getWorldPosition(w);
       pos.add(w); tgt.add(w);
@@ -521,19 +541,26 @@ export class Stage {
       }
       default: break;
     }
+    const shake = across(shot.shake, run, 0);
+    if (shake > 0) { // an impact or a hand-held camera: quick jolts, the same every time the film is drawn
+      const k = shake * pos.distanceTo(tgt) * 0.03, w = (n) => wobble(t * 1.7, n), side = new THREE.Vector3().subVectors(tgt, pos).cross(UP).normalize();
+      pos.addScaledVector(side, k * w(5)).y += k * w(6);
+      tgt.addScaledVector(side, k * w(7)).y += k * w(8);
+    }
     if (wind > 0) {
       // Wind shakes the camera: a small jitter in position and a slight wobble in aim.
       const dist = pos.distanceTo(tgt), side = new THREE.Vector3().subVectors(tgt, pos).cross(UP).normalize();
       pos.addScaledVector(side, wind * 0.04 * wobble(t, 1)).y += wind * 0.03 * wobble(t, 2);
       tgt.addScaledVector(side, wind * 0.012 * dist * wobble(t, 3)).y += wind * 0.01 * dist * wobble(t, 4);
     }
-    const hfov = 2 * Math.atan(36 / (2 * shot.lens));
+    const hfov = 2 * Math.atan(36 / (2 * lerp(shot.lens, shot.lensTo ?? shot.lens, glide)));
     camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hfov / 2) / aspect));
     camera.aspect = aspect;
-    camera.near = 0.3; camera.far = 9000;
+    camera.near = 0.12; camera.far = 9000;
     camera.layers.enable(FX);
     camera.position.copy(pos);
     camera.lookAt(tgt);
+    if (shot.roll) camera.rotateZ(THREE.MathUtils.degToRad(lerp(shot.roll[0], shot.roll[1], glide)));
     this.aim = tgt; this.aimDist = pos.distanceTo(tgt);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -548,7 +575,7 @@ export class Stage {
     const w = { snow: across(shot.snow, p, 0), rain: across(shot.rain, p, 0), wind: across(shot.wind, p, 0), vis: across(shot.visibility, p, null) };
     this.update(t);
     this.frameShot(camera, shot, at.local, aspect, t, w.wind);
-    this.shot = shot; this.camera = camera;
+    this.shot = shot; this.camera = camera; this.framing = { local: at.local, aspect, t, wind: w.wind };
     this.fitShadow();
     this.sky.position.copy(camera.position);
     this.weather(preset, w);
@@ -649,13 +676,28 @@ export class Stage {
 
   // fast: skip the finishing effects (used while the live preview plays, so it keeps up).
   draw(renderer, camera, fast = false) {
+    const split = this.shot && this.shot.split;
+    if (!split) { this.drawView(renderer, camera, fast); return; }
+    // Split screen: the shot's own camera fills the top half, the second one the bottom, with a thin black bar between.
+    const f = this.framing, full = renderer.getSize(new THREE.Vector2()), bar = Math.max(1, full.y * 0.006), h = (full.y - bar) / 2;
+    renderer.setRenderTarget(null); renderer.setScissorTest(false); renderer.setClearColor(0x000000, 1); renderer.clear();
+    const view = (shot, y) => {
+      this.frameShot(camera, shot, f.local, full.x / h, f.t, f.wind); this.fitShadow();
+      renderer.setViewport(0, y, full.x, h); renderer.setScissor(0, y, full.x, h); renderer.setScissorTest(true);
+      this.drawView(renderer, camera, fast, h / full.y);
+    };
+    view(this.shot, h + bar); view({ ...this.shot, ...split }, 0);
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, full.x, full.y); renderer.setScissor(0, 0, full.x, full.y);
+  }
+
+  drawView(renderer, camera, fast, part = 1) {
     renderer.toneMappingExposure = this.exposure || 1;
     this.snow.material.uniforms.px.value = this.rain.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);
     const p = pipeFor(renderer, this.scene);
     this.scene.environment = this.envMap(p);
-    this.scene.environmentIntensity = 0.55;
+    this.scene.environmentIntensity = 0.55 * (this.data && this.data.fill != null ? this.data.fill : 1);
     if (fast) { renderer.setRenderTarget(null); renderer.render(this.scene, camera); return; }
-    renderer.getDrawingBufferSize(SIZE);
+    renderer.getDrawingBufferSize(SIZE); SIZE.y = Math.max(1, Math.round(SIZE.y * part));
     if (SIZE.x !== p.w || SIZE.y !== p.h) { p.w = SIZE.x; p.h = SIZE.y; p.composer.setPixelRatio(1); p.composer.setSize(p.w, p.h); }
     p.render.scene = p.ao.scene = p.dof.scene = this.scene;
     p.render.camera = camera;

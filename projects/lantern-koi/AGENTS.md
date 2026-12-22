@@ -32,6 +32,7 @@ Units are metres. **Y is up.** Positions are `[x, y, z]`. Times are seconds.
 | `lighting` | Default lighting for every shot | `golden-hour`, `day`, `overcast`, `blue-hour`, `night` |
 | `wind_dir` | Which way the wind blows snow and rain | `[x, 0, z]`, default `[0.3, 0, 1]` |
 | `bloom` | How much bright and glowing things spill light into the air | `0`–`1`, default `0.4` |
+| `fill` | How much soft light reaches the shadows. Raise it when a night scene is too dark to read | `0`–`8`, default `1` |
 
 ### Objects
 
@@ -44,6 +45,8 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `rotation` | all | `[x, y, z]` in degrees |
 | `color` | all | hex like `"#2b211f"` (quote it) |
 | `glow` | all | `true` = lit from inside and glowing (windows, lamps, screens, blades, magic). A number sets the strength: `0.5` faint, `1` normal, `3` blinding |
+| `light` | all | Makes the object a lamp that really lights what is near it. A number: `5` a candle, `20` a street lamp, `60` a blast. Its colour is the object's `color`. Pair it with `glow`. Keep to about a dozen lit at once; an object at `scale: 0` gives no light |
+| `reach` | with `light` | How many metres the light carries, default `12` |
 | `finish` | all but group | How the surface catches light: `matte` (default), `satin`, `glossy` (lacquer, wet paint, polished stone), `metal`, `chrome` (mirror-like), `glass` (see-through), `cloth` (soft fabric sheen), `skin` |
 | `texture` | all but group | Surface detail drawn by Shotline: `rock`, `concrete`, `wood`, `bark`, `fabric`, `metal` (brushed), `snow`, `grass`, `skin`. Combines with `color` and `finish` |
 | `roughness`, `metalness` | all but group | Optional fine-tuning, `0`–`1`, overriding the `finish` |
@@ -59,6 +62,7 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `file` | model | a `.glb` or `.gltf` file inside this project folder, e.g. `models/knight.glb`. `position` is the point under its feet |
 | `height` | model | scales the model to this height in metres (e.g. `1.8` for a person). Or use `scale` (a number or `[x, y, z]`) |
 | `clip` | model | the name (or number, from `0`) of an animation inside the file to play, e.g. `Walk`. It runs with film time; inside a walking group, one loop of it is two steps |
+| `keep_origin` | model | `true` = place the file by its own zero point instead of by its feet. Use it when the animation inside the file already moves the figure around the set |
 | `animate` | all | `{ to: [x, y, z], start: 0, end: 10 }` moves the object from `position` to `to` between those film times |
 | `animate.path` | all | a list of points `{ t: 12, at: [x, y, z], rotation: [x, y, z], scale: 1 }`: the object passes through each `at` at film time `t` (steady speed between points), turns to each `rotation` and grows or shrinks to each `scale` (both eased). A point may have any of the three. `scale: 0` hides it: use it to make blasts, shockwaves and lightning appear and vanish, or clouds blow apart. |
 | `walk` | a group with `animate` | Metres covered in two steps (about `1.2`). Limbs inside the group that have `swing` move in time with the distance walked, and stop when the group stops. |
@@ -131,6 +135,12 @@ A list under `shots:`, played in order. Film time runs through them back to back
 | `visibility` | Optional: how far you can see, in metres (fog). `5` is a whiteout, `3000` is crystal clear. Number or `[from, to]` |
 | `focus` | Optional: an object `id` (or a distance in metres) to keep sharp. Nearer and further things blur, like a real lens. Best on close shots with 50mm+ lenses |
 | `blur` | Optional, with `focus`: how much the rest blurs, `0`–`1`, default `0.5` |
+| `camera_to`, `target_to` | Optional: `[x, y, z]`. The camera glides from `camera` to `camera_to`, and its aim from `target` to `target_to`, over the shot. Use for custom moves the named ones can't make |
+| `lens_to` | Optional: zooms to this focal length over the shot |
+| `glide` | Optional, with the above: `smooth` (default, eases in and out) or `steady` (constant speed, best for fast action) |
+| `roll` | Optional: tilts the frame, in degrees. `8` is an uneasy dutch angle. Number or `[from, to]` |
+| `shake` | Optional: handheld shake, `0`–`1`. Number or `[from, to]`; `[0.8, 0.1]` is an impact that settles |
+| `split` | Optional: splits the frame. The shot's own camera fills the top half and `split: { camera: [x, y, z], target: [x, y, z], lens: 85 }` the bottom half (it may have `camera_to` and `target_to`). Great for a stare between two people |
 
 Moves ease in and out automatically. What each one does:
 
