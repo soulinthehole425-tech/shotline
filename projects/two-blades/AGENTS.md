@@ -30,7 +30,7 @@ Units are metres. **Y is up.** Positions are `[x, y, z]`. Times are seconds.
 | `fps` | Frames per second | 1–120, usually 24 |
 | `aspect` | Frame shape (width ÷ height) | 2.39 widescreen, 1.85, 1.78 (16:9), 1 (square), 0.5625 (vertical 9:16) |
 | `lighting` | Default lighting for every shot | `golden-hour`, `day`, `overcast`, `blue-hour`, `night` |
-| `wind_dir` | Which way the wind blows snow | `[x, 0, z]`, default `[0.3, 0, 1]` |
+| `wind_dir` | Which way the wind blows snow and rain | `[x, 0, z]`, default `[0.3, 0, 1]` |
 | `bloom` | How much bright and glowing things spill light into the air | `0`–`1`, default `0.4` |
 
 ### Objects
@@ -60,7 +60,7 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `height` | model | scales the model to this height in metres (e.g. `1.8` for a person). Or use `scale` (a number or `[x, y, z]`) |
 | `clip` | model | the name (or number, from `0`) of an animation inside the file to play, e.g. `Walk`. It runs with film time; inside a walking group, one loop of it is two steps |
 | `animate` | all | `{ to: [x, y, z], start: 0, end: 10 }` moves the object from `position` to `to` between those film times |
-| `animate.path` | all | a list of points `{ t: 12, at: [x, y, z], rotation: [x, y, z] }`: the object passes through each `at` at film time `t` (steady speed between points) and turns to each `rotation` (eased). A point may have just `at` or just `rotation`. |
+| `animate.path` | all | a list of points `{ t: 12, at: [x, y, z], rotation: [x, y, z], scale: 1 }`: the object passes through each `at` at film time `t` (steady speed between points), turns to each `rotation` and grows or shrinks to each `scale` (both eased). A point may have any of the three. `scale: 0` hides it: use it to make blasts, shockwaves and lightning appear and vanish, or clouds blow apart. |
 | `walk` | a group with `animate` | Metres covered in two steps (about `1.2`). Limbs inside the group that have `swing` move in time with the distance walked, and stop when the group stops. |
 | `swing` | limbs inside a walking group | `[from, to]` in degrees: tips the part forward and back around its own `position` while walking (positive = towards -z). `rotation` is its pose when standing still. Use a `group` placed at the hip, knee or shoulder. |
 | `phase` | with `swing` | `0`-`1`: where in the step it starts. Give the left and right legs `0` and `0.5`; each arm matches the opposite leg. |
@@ -126,7 +126,8 @@ A list under `shots:`, played in order. Film time runs through them back to back
 | `lighting` | Optional: overrides the film's lighting for this shot |
 | `follow` | Optional: an object `id`. `camera` and `target` then become offsets from that object, so the camera travels with it |
 | `snow` | Optional: how hard it snows, `0`–`1`. A number, or `[from, to]` to change across the shot |
-| `wind` | Optional: wind strength, `0`–`1`. Blows the snow sideways and shakes the camera. Number or `[from, to]` |
+| `rain` | Optional: how hard it rains, `0`–`1`. Darkens and greys the sky and dims the sun. Number or `[from, to]` (e.g. `[0, 0.9]` for rain that starts mid-shot) |
+| `wind` | Optional: wind strength, `0`–`1`. Blows the snow and rain sideways and shakes the camera. Number or `[from, to]` |
 | `visibility` | Optional: how far you can see, in metres (fog). `5` is a whiteout, `3000` is crystal clear. Number or `[from, to]` |
 | `focus` | Optional: an object `id` (or a distance in metres) to keep sharp. Nearer and further things blur, like a real lens. Best on close shots with 50mm+ lenses |
 | `blur` | Optional, with `focus`: how much the rest blurs, `0`–`1`, default `0.5` |
@@ -152,6 +153,16 @@ Moves ease in and out automatically. What each one does:
 - Snow and wind ramp smoothly when you give `[from, to]`, e.g. `snow: [0.2, 0.8]` builds a storm through the shot.
 - Pair heavy snow with low `visibility` (10–40) for a blizzard; under about 8 the subject disappears.
 - Weather is per shot: a clear final shot just leaves `snow` out (or sets it to `0`).
+- Rain works the same way. A storm: `rain: [0.2, 1]`, `wind: 0.5`, `visibility: 250`, `lighting: overcast`.
+
+### Effects and action
+
+- Energy blasts, shockwaves and auras: glowing spheres or flattened cylinders (`glow: 2`) that grow from `scale: 0`
+  to full size in a fraction of a second, then shrink back to `0`. A ring shockwave is a cylinder `size` wide and
+  very thin (`height: 0.2`) growing outwards.
+- Lightning: a `tube` with a jagged `path`, `glow: 3`, that appears for 0.1–0.3 s (`scale` 0 → 1 → 0).
+- Clouds blowing apart: each puff (a sphere, scaled flat) gets a path that flies outwards and shrinks to `0`.
+- Fast moves read better when the camera is close (`follow`, long lens) and the cut lands on the impact.
 
 ## Example edits
 

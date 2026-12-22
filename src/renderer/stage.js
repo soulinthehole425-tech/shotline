@@ -36,6 +36,7 @@ const wobble = (t, s) => Math.sin(t * 13.1 + s) * 0.5 + Math.sin(t * 7.3 + s * 2
 const SNOW_MAX = 40000, SNOW_BOX = 28;
 const WIND_SPEED = 16; // metres per second at wind: 1
 const JUMP = 8; // moving faster than this (m/s) is a cut in position, not walking
+const RAIN_AIR = new THREE.Color('#4c5662'); // rain air: dark slate, so the drops read light against it
 const STORM = new THREE.Color('#b7bfc9'); // storm air: a little darker than the flakes, so the snow reads
 
 // live: the on-screen preview, which must keep up with playback. It works out shading and glow at lower detail;
@@ -110,7 +111,11 @@ function pattern(kind) {
 // A few points are enough: the outline is drawn as a smooth curve through them, unless facets: true keeps the corners.
 function latheGeo(o) {
   const pts = o.profile.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y));
-  const line = o.facets ? pts : new THREE.SplineCurve(pts).getPoints(Math.min(160, pts.length * 12)).map((p) => new THREE.Vector2(Math.max(0, p.x), p.y));
+  // A smooth curve through the points that never rises above the outline's top or dips below its bottom
+  // (a plain spline can bulge past them: a mountain's top pushing up through whatever stands on it).
+  const lo = Math.min(...pts.map((p) => p.y)), hi = Math.max(...pts.map((p) => p.y));
+  const line = o.facets ? pts : new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p.x, p.y, 0)), false, 'centripetal')
+    .getPoints(Math.min(160, pts.length * 12)).map((p) => new THREE.Vector2(Math.max(0, p.x), THREE.MathUtils.clamp(p.y, lo, hi)));
   return new THREE.LatheGeometry(line, o.sides);
 }
 // tube: a smooth line through points [[x, y, z], ...] with a thickness that can change along it (tails, tentacles, horns, limbs, cables).
@@ -244,13 +249,13 @@ function walked(a, t) {
 
 const SNOW_VERT = `
 attribute vec3 flake; attribute vec2 misc;
-uniform vec3 cam, drift, vel; uniform float time, fallT, windK, box, shutter, vis, px;
+uniform vec3 cam, drift, vel; uniform float time, fallT, windK, box, shutter, vis, px, fallK, thin, swayK;
 varying vec2 vQ; varying float vA, vCap;
 void main() {
-  float sway = sin(time * 1.3 + misc.y) * 0.6 * (1.0 - 0.7 * windK);
-  vec3 p = flake + drift + vec3(sway, -misc.x * fallT, sway * 0.5);
+  float sway = sin(time * 1.3 + misc.y) * 0.6 * (1.0 - 0.7 * windK) * swayK;
+  vec3 p = flake + drift + vec3(sway, -misc.x * fallT * fallK, sway * 0.5);
   p = mod(p - cam + box * 0.5, box) - box * 0.5 + cam;
-  vec3 v = vel - vec3(0.0, misc.x * (1.0 + windK), 0.0);
+  vec3 v = vel - vec3(0.0, misc.x * (1.0 + windK) * fallK, 0.0);
   vec4 a = viewMatrix * vec4(p, 1.0), b = viewMatrix * vec4(p - v * shutter, 1.0);
   float d = length(a.xyz);
   vQ = position.xy; vA = 0.0; vCap = 1.0;
@@ -259,7 +264,7 @@ void main() {
   float aspect = projectionMatrix[1][1] / projectionMatrix[0][0];
   vec2 k = vec2(aspect, 1.0), na = ca.xy / ca.w * k, nb = cb.xy / cb.w * k, dir = na - nb;
   float len = length(dir); dir = len > 1e-5 ? dir / len : vec2(0.0, 1.0);
-  float r = (0.012 + 0.014 * fract(misc.y * 7.0)) * projectionMatrix[1][1] / -a.z;
+  float r = (0.012 + 0.014 * fract(misc.y * 7.0)) * thin * projectionMatrix[1][1] / -a.z;
   float rr = max(r, px * 1.1); // never thinner than about a pixel; fade instead
   vec2 at = mix(nb - dir * rr, na + dir * rr, position.y * 0.5 + 0.5) + vec2(-dir.y, dir.x) * position.x * rr;
   gl_Position = vec4(at / k * ca.w, ca.z, ca.w);
@@ -267,9 +272,9 @@ void main() {
   vA = min(1.0, r / rr) * smoothstep(0.5, 1.6, d) * (1.0 - smoothstep(box * 0.35, box * 0.5, d)) * exp(-d / (vis * 0.9));
 }`;
 const SNOW_FRAG = `
-uniform vec3 tint; varying vec2 vQ; varying float vA, vCap;
+uniform vec3 tint; uniform float alpha; varying vec2 vQ; varying float vA, vCap;
 void main() {
-  float a = vA * (1.0 - smoothstep(0.2, 1.0, length(vec2(vQ.x, max(0.0, (abs(vQ.y) - 1.0 + vCap) / vCap)))));
+  float a = alpha * vA * (1.0 - smoothstep(0.2, 1.0, length(vec2(vQ.x, max(0.0, (abs(vQ.y) - 1.0 + vCap) / vCap)))));
   if (a < 0.01) discard;
   gl_FragColor = vec4(tint, a);
   #include <colorspace_fragment>
@@ -332,8 +337,17 @@ export class Stage {
     const u = (value) => ({ value });
     this.snow = new THREE.Mesh(geo, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: SNOW_VERT, fragmentShader: SNOW_FRAG,
-      uniforms: { cam: u(new THREE.Vector3()), drift: u(new THREE.Vector3()), vel: u(new THREE.Vector3()), tint: u(new THREE.Color()), time: u(0), fallT: u(0), windK: u(0), box: u(SNOW_BOX), shutter: u(1 / 60), vis: u(1000), px: u(1 / 500) }
+      uniforms: { cam: u(new THREE.Vector3()), drift: u(new THREE.Vector3()), vel: u(new THREE.Vector3()), tint: u(new THREE.Color()), time: u(0), fallT: u(0), windK: u(0), box: u(SNOW_BOX), shutter: u(1 / 60), vis: u(1000), px: u(1 / 500), fallK: u(1), thin: u(1), swayK: u(1), alpha: u(1) }
     }));
+    // Rain: the same drops, falling about nine times faster, thin and streaked, with no flutter.
+    const rgeo = new THREE.InstancedBufferGeometry();
+    for (const k of ['position', 'flake', 'misc']) rgeo.setAttribute(k, geo.getAttribute(k));
+    rgeo.setIndex(geo.getIndex());
+    const rmat = this.snow.material.clone();
+    Object.assign(rmat.uniforms, { fallK: u(9), thin: u(0.3), swayK: u(0), shutter: u(1 / 24), alpha: u(0.55) });
+    this.rain = new THREE.Mesh(rgeo, rmat);
+    this.rain.frustumCulled = false; this.rain.renderOrder = 5; this.rain.layers.set(FX);
+    this.scene.add(this.rain);
     this.gust = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, depthTest: false, fragmentShader: GUST_FRAG,
       vertexShader: 'varying vec2 vQ; void main(){ vQ = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }',
@@ -446,8 +460,9 @@ export class Stage {
     this.lastT = t;
     for (const a of this.animated) {
       if (a.path) {
-        const at = samplePath(a.path, 'at', t, false), rot = samplePath(a.path, 'rotation', t, true);
+        const at = samplePath(a.path, 'at', t, false), rot = samplePath(a.path, 'rotation', t, true), sc = samplePath(a.path, 'scale', t, true);
         if (at) a.node.position.set(at[0], at[1], at[2]);
+        if (sc) { a.node.scale.set(sc[0], sc[1], sc[2]); a.node.visible = Math.max(...sc) > 1e-3; } // grown from nothing, or shrunk away
         if (rot) a.node.rotation.set(rot[0] * Math.PI / 180, rot[1] * Math.PI / 180, rot[2] * Math.PI / 180);
         continue;
       }
@@ -530,7 +545,7 @@ export class Stage {
     const shot = this.data.shots[at.index];
     const preset = this.setLighting(shot.lighting || this.data.lighting);
     const p = clamp01(at.local / shot.length);
-    const w = { snow: across(shot.snow, p, 0), wind: across(shot.wind, p, 0), vis: across(shot.visibility, p, null) };
+    const w = { snow: across(shot.snow, p, 0), rain: across(shot.rain, p, 0), wind: across(shot.wind, p, 0), vis: across(shot.visibility, p, null) };
     this.update(t);
     this.frameShot(camera, shot, at.local, aspect, t, w.wind);
     this.shot = shot; this.camera = camera;
@@ -574,17 +589,18 @@ export class Stage {
   // Snow thickens the air: fog closes in, colours wash toward storm white, the sun dims and hides.
   weather(p, w) {
     const vis = w.vis ?? p.fogFar;
-    const haze = clamp01(1 - vis / p.fogFar), white = clamp01(w.snow * 1.1);
+    const haze = clamp01(1 - vis / p.fogFar), white = clamp01(w.snow * 1.1), wet = clamp01(w.rain * 1.2);
     this.fogColor.set(p.horizon).lerp(STORM, white * (this.lightingName === 'night' ? 0.35 : 1));
+    this.fogColor.lerp(this.tmpA.copy(RAIN_AIR).multiplyScalar(this.lightingName === 'night' ? 0.35 : 1), wet * 0.75); // rain greys and darkens the air
     this.scene.fog.color.copy(this.fogColor);
     this.scene.fog.near = Math.min(p.fogNear, vis * 0.06);
     this.scene.fog.far = vis;
     this.scene.background.copy(this.fogColor);
-    const k = Math.max(haze, white * 0.65);
+    const k = Math.max(haze, white * 0.65, wet * 0.7);
     this.skyMat.uniforms.top.value.copy(this.tmpA.set(p.sky).lerp(this.fogColor, k));
-    this.skyMat.uniforms.horizon.value.copy(this.tmpB.set(p.horizon).lerp(this.fogColor, Math.max(haze, white * 0.8)));
+    this.skyMat.uniforms.horizon.value.copy(this.tmpB.set(p.horizon).lerp(this.fogColor, Math.max(haze, white * 0.8, wet * 0.85)));
     this.disc.visible = p.discR > 0 && k < 0.35;
-    this.sun.intensity = p.sunI * (1 - 0.6 * white);
+    this.sun.intensity = p.sunI * (1 - 0.6 * white) * (1 - 0.65 * wet);
   }
 
   // Wind added up over film time, so snow keeps moving smoothly while the wind rises or drops.
@@ -600,13 +616,24 @@ export class Stage {
   }
 
   updateSnow(camera, t, w, aspect) {
-    const count = Math.round(SNOW_MAX * clamp01(w.snow));
-    this.snow.visible = count > 0;
+    const count = Math.round(SNOW_MAX * clamp01(w.snow)), drops = Math.round(SNOW_MAX * 0.7 * clamp01(w.rain));
+    this.snow.visible = count > 0; this.rain.visible = drops > 0;
     const power = clamp01((w.snow * w.wind - 0.2) / 0.6);
-    this.gust.visible = power > 0;
-    if (!count) return;
+    this.gust.visible = power > 0 && count > 0;
+    if (!count && !drops) return;
     const d = this.data.windDir || [0.3, 0, 1], len = Math.hypot(d[0], d[2]) || 1, sum = this.windSum(t);
-    const u = this.snow.material.uniforms, dim = { night: 0.5, 'blue-hour': 0.7 }[this.lightingName] || 1;
+    const dim = { night: 0.5, 'blue-hour': 0.7 }[this.lightingName] || 1;
+    if (drops) {
+      const r = this.rain.material.uniforms;
+      r.cam.value.copy(camera.position);
+      r.vel.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * w.wind);
+      r.drift.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * sum);
+      r.time.value = t; r.fallT.value = t + sum; r.windK.value = w.wind; r.vis.value = w.vis ?? 1000;
+      r.tint.value.set('#c9d3de').multiplyScalar(dim);
+      this.rain.geometry.instanceCount = drops;
+    }
+    if (!count) return;
+    const u = this.snow.material.uniforms;
     u.cam.value.copy(camera.position);
     u.vel.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * w.wind);
     u.drift.value.set(d[0] / len, 0, d[2] / len).multiplyScalar(WIND_SPEED * sum);
@@ -623,7 +650,7 @@ export class Stage {
   // fast: skip the finishing effects (used while the live preview plays, so it keeps up).
   draw(renderer, camera, fast = false) {
     renderer.toneMappingExposure = this.exposure || 1;
-    this.snow.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);
+    this.snow.material.uniforms.px.value = this.rain.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);
     const p = pipeFor(renderer, this.scene);
     this.scene.environment = this.envMap(p);
     this.scene.environmentIntensity = 0.55;

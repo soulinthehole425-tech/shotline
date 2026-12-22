@@ -121,10 +121,11 @@ function parseScene(text) {
     if (o.animate) {
       const a = o.animate;
       if (Array.isArray(a.path)) {
-        const keys = a.path.map((k) => ({ t: num(k && k.t, NaN), at: k && isVec3(k.at) ? k.at : null, rotation: k && isVec3(k.rotation) ? k.rotation : null }))
-          .filter((k) => Number.isFinite(k.t) && (k.at || k.rotation)).sort((x, y) => x.t - y.t);
+        const size = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? [v, v, v] : isVec3(v) && v.every((n) => n >= 0) ? v : null);
+        const keys = a.path.map((k) => ({ t: num(k && k.t, NaN), at: k && isVec3(k.at) ? k.at : null, rotation: k && isVec3(k.rotation) ? k.rotation : null, scale: k ? size(k.scale) : null }))
+          .filter((k) => Number.isFinite(k.t) && (k.at || k.rotation || k.scale)).sort((x, y) => x.t - y.t);
         if (keys.length) out.animate = { path: keys };
-        if (keys.length < a.path.length) warnings.push(`${where} (${id}): some path points were skipped. Each needs t and at: [x, y, z] (or rotation).`);
+        if (keys.length < a.path.length) warnings.push(`${where} (${id}): some path points were skipped. Each needs t and at: [x, y, z] (or rotation, or scale).`);
       } else if (isVec3(a.to)) out.animate = { to: a.to, start: num(a.start, 0), end: num(a.end, 10) };
       else warnings.push(`${where} (${id}): animate needs "to: [x, y, z]" or a "path:" list.`);
     }
@@ -155,6 +156,7 @@ function parseScene(text) {
       lighting: LIGHTING.includes(s.lighting) ? s.lighting : null,
       follow: typeof s.follow === 'string' ? s.follow : null,
       snow: ramp(s.snow, 0, 1),
+      rain: ramp(s.rain, 0, 1),
       wind: ramp(s.wind, 0, 1),
       visibility: ramp(s.visibility, 1, 100000),
       focus: typeof s.focus === 'string' || (typeof s.focus === 'number' && s.focus > 0) ? s.focus : null,
@@ -162,7 +164,7 @@ function parseScene(text) {
     };
     if (s.focus != null && shot.focus == null) warnings.push(`${where}: focus must be an object id or a distance in metres.`);
     if (typeof shot.focus === 'string' && !ids.has(shot.focus)) warnings.push(`${where}: focus "${shot.focus}" doesn't match any object id.`);
-    for (const k of ['snow', 'wind', 'visibility']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);
+    for (const k of ['snow', 'rain', 'wind', 'visibility']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);
     if (!shot.camera) { errors.push(`${where}: camera must be [x, y, z].`); shot.camera = [0, 10, 50]; }
     if (s.move && !MOVES.includes(s.move)) warnings.push(`${where}: unknown move "${s.move}". Use ${MOVES.join(', ')}.`);
     if (s.lighting && !LIGHTING.includes(s.lighting)) warnings.push(`${where}: unknown lighting "${s.lighting}".`);
@@ -207,7 +209,7 @@ function describeChanges(a, b) {
     if (x.lighting !== y.lighting) out.push(`${tag} · Lighting ${fmt(x.lighting)} → ${fmt(y.lighting)}`);
     if (x.follow !== y.follow) out.push(`${tag} · Follows ${fmt(x.follow)} → ${fmt(y.follow)}`);
     if (x.focus !== y.focus || x.blur !== y.blur) out.push(`${tag} · Focus ${fmt(x.focus)} → ${fmt(y.focus)}${y.blur != null ? ` (blur ${y.blur})` : ''}`);
-    for (const k of ['snow', 'wind', 'visibility']) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${k[0].toUpperCase() + k.slice(1)} ${fmt(x[k])} → ${fmt(y[k])}`);
+    for (const k of ['snow', 'rain', 'wind', 'visibility']) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${k[0].toUpperCase() + k.slice(1)} ${fmt(x[k])} → ${fmt(y[k])}`);
     if (fmt(x.camera) !== fmt(y.camera)) out.push(`${tag} · Camera → ${fmt(y.camera)}`);
     if (fmt(x.target) !== fmt(y.target)) out.push(`${tag} · Aim → ${fmt(y.target)}`);
   }
