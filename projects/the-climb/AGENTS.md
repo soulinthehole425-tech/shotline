@@ -39,7 +39,7 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 
 | Key | Applies to | Meaning |
 |---|---|---|
-| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `group`, `model` |
+| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `lathe`, `tube`, `mesh` (sculpted shapes, see below), `group`, `model` |
 | `position` | all | `[x, y, z]` of the centre (for a group: its origin) |
 | `rotation` | all | `[x, y, z]` in degrees |
 | `color` | all | hex like `"#2b211f"` (quote it) |
@@ -48,6 +48,8 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `texture` | all but group | Surface detail drawn by Shotline: `rock`, `concrete`, `wood`, `bark`, `fabric`, `metal` (brushed), `snow`, `grass`, `skin`. Combines with `color` and `finish` |
 | `roughness`, `metalness` | all but group | Optional fine-tuning, `0`–`1`, overriding the `finish` |
 | `round` | box | Rounds the edges and corners by this many metres (e.g. `0.05`), so boxes look made rather than cut |
+| `scale` | all | Stretches the shape: a number, or `[x, y, z]` along its own axes (e.g. `[1, 1, 0.6]` slims it sideways). Applied before `rotation` |
+| `facets` | rounded and sculpted shapes | `true` = the low-poly look: flat faces that each catch the light, like a paper model. `sides` sets how many faces go round (default 10) |
 | `size` | box | `[width, height, depth]` |
 | `radius` | sphere, cylinder, cone | radius |
 | `height` | cylinder, cone, capsule | height (a capsule's is end to end) |
@@ -62,6 +64,37 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 | `walk` | a group with `animate` | Metres covered in two steps (about `1.2`). Limbs inside the group that have `swing` move in time with the distance walked, and stop when the group stops. |
 | `swing` | limbs inside a walking group | `[from, to]` in degrees: tips the part forward and back around its own `position` while walking (positive = towards -z). `rotation` is its pose when standing still. Use a `group` placed at the hip, knee or shoulder. |
 | `phase` | with `swing` | `0`-`1`: where in the step it starts. Give the left and right legs `0` and `0.5`; each arm matches the opposite leg. |
+
+### Sculpted shapes
+
+Use these for anything living or curved: bodies, heads, fish, whale-like creatures, vases, boats, trees, horns, tails.
+They look far better than stacked boxes.
+
+- **`lathe`**: draw half the outline and it is spun round the upright (y) axis.
+  `profile: [[radius, height], ...]` from bottom to top, relative to `position`. Start and end at radius `0` to close it.
+  A few points are enough: Shotline draws a smooth curve through them (with `facets: true` it keeps the corners).
+  To lay it down (a fish or a body lying along x), use `rotation: [0, 0, -90]`; the bottom of the outline becomes the front.
+  Slim or flatten it with `scale: [1, 1, 0.6]`.
+- **`tube`**: a smooth line through `path: [[x, y, z], ...]` with a thickness. `radius` is one number, or a list
+  that changes along the path, e.g. `[0.3, 0.2, 0]` for a tapering tail or tentacle ending in a point.
+- **`mesh`**: place the triangles yourself. `points: [[x, y, z], ...]` and `faces: [[0, 1, 2], ...]`, each face
+  listing 3 (or 4) point numbers counting from 0. For fins, wings, sails, blades, crystals, rocky outcrops.
+  Faceted by default; `facets: false` smooths it.
+
+Example, a fish swimming along +x (nose at the group's origin):
+
+```yaml
+  - id: fish
+    shape: group
+    position: [0, 2, 0]
+    children:
+      - {id: fish-body, shape: lathe, profile: [[0, 0], [0.22, 0.08], [0.42, 0.45], [0.5, 1.1], [0.4, 1.8], [0.2, 2.5], [0, 3]], rotation: [0, 0, -90], scale: [1, 1, 0.62], color: "#f2662a", finish: glossy}
+      - {id: fish-tail, shape: mesh, points: [[2.75, 0, 0], [3.75, 0.75, 0], [3.45, 0, 0], [3.75, -0.65, 0]], faces: [[0, 1, 2], [0, 2, 3]], color: "#ff9a55"}
+      - {id: fish-whisker, shape: tube, path: [[0.08, -0.08, 0.12], [-0.2, -0.25, 0.3], [-0.45, -0.55, 0.28]], radius: [0.03, 0.018, 0], color: "#ff9a55"}
+      - {id: fish-eye, shape: sphere, position: [0.38, 0.1, 0.24], radius: 0.07, color: "#141414", finish: glossy}
+```
+
+The **Lantern Koi** project is a full example built this way.
 
 Build anything from these: a car is a group of boxes plus cylinder wheels (`rotation: [90, 0, 0]`),
 a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinder body, sphere head).

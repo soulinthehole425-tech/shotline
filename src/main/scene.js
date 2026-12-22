@@ -4,7 +4,8 @@ const YAML = require('yaml');
 const LIGHTING = ['golden-hour', 'day', 'overcast', 'blue-hour', 'night'];
 const MOVES = ['static', 'push-in', 'pull-out', 'crane-up', 'crane-down', 'orbit-left', 'orbit-right',
   'pan-left', 'pan-right', 'truck-left', 'truck-right'];
-const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'group', 'model'];
+const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'lathe', 'tube', 'mesh', 'group', 'model'];
+const isNums = (v, n) => Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'number' && Number.isFinite(x));
 const FINISHES = ['matte', 'satin', 'glossy', 'metal', 'chrome', 'glass', 'cloth', 'skin'];
 const TEXTURES = ['rock', 'concrete', 'wood', 'bark', 'fabric', 'metal', 'snow', 'grass', 'skin'];
 const unit = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
@@ -71,6 +72,30 @@ function parseScene(text) {
     if (o.position && !isVec3(o.position)) warnings.push(`${where} (${id}): position must be [x, y, z].`);
     if (shape === 'box') { out.size = isVec3(o.size) ? o.size : [1, 1, 1]; if (o.round != null) out.round = Math.max(0, num(o.round, 0)); }
     if (shape === 'capsule') { out.radius = num(o.radius, 0.3); out.height = Math.max(out.radius * 2, num(o.height, 1.8)); }
+    // Sculpted shapes, and the faceted low-poly look for any rounded shape.
+    if (o.facets != null) out.facets = !!o.facets;
+    const defSides = shape === 'tube' ? (out.facets ? 6 : 20) : (out.facets ? 10 : 48);
+    if (['lathe', 'tube', 'cone', 'sphere', 'cylinder', 'capsule'].includes(shape) && (out.facets || ['lathe', 'tube'].includes(shape) || o.sides != null)) out.sides = Math.round(Math.min(128, Math.max(3, num(o.sides, defSides))));
+    if (shape === 'lathe') {
+      out.profile = Array.isArray(o.profile) ? o.profile.filter((p) => isNums(p, 2)).slice(0, 400) : [];
+      if (out.profile.length < 2) { warnings.push(`${where} (${id}): lathe needs profile: [[radius, height], ...] with at least two points, bottom to top.`); out.profile = [[0, 0], [0.5, 0.5], [0, 1]]; }
+    }
+    if (shape === 'tube') {
+      out.path = Array.isArray(o.path) ? o.path.filter(isVec3).slice(0, 400) : [];
+      if (out.path.length < 2) { warnings.push(`${where} (${id}): tube needs path: [[x, y, z], ...] with at least two points.`); out.path = [[0, 0, 0], [0, 1, 0]]; }
+      const radii = Array.isArray(o.radius) ? o.radius : [o.radius];
+      out.radii = radii.every((n) => typeof n === 'number' && n >= 0) && radii.length ? radii.slice(0, 400) : [0.1];
+      if (o.radius != null && out.radii.length !== radii.length) warnings.push(`${where} (${id}): tube radius must be a number, or a list like [0.3, 0.2, 0] that changes along the path.`);
+    }
+    if (shape === 'mesh') {
+      out.points = Array.isArray(o.points) ? o.points.filter(isVec3).slice(0, 20000) : [];
+      const n = out.points.length, ok = (f) => Array.isArray(f) && (f.length === 3 || f.length === 4) && f.every((k) => Number.isInteger(k) && k >= 0 && k < n);
+      out.faces = Array.isArray(o.faces) ? o.faces.filter(ok).slice(0, 40000) : [];
+      if (!out.faces.length) warnings.push(`${where} (${id}): mesh needs points: [[x, y, z], ...] and faces: [[0, 1, 2], ...] that use them (counting from 0).`);
+      else if (out.faces.length < o.faces.length) warnings.push(`${where} (${id}): some faces were skipped. Each lists 3 or 4 point numbers, counting from 0.`);
+      if (o.facets == null) out.facets = true;
+    }
+    if (shape !== 'model' && o.scale != null) out.scale = isVec3(o.scale) ? o.scale : Math.max(0.0001, num(o.scale, 1));
     if (shape === 'model') {
       // A 3D model file (.glb or .gltf) inside the project folder, e.g. models/knight.glb.
       const f = typeof o.file === 'string' ? o.file.replace(/\\/g, '/') : '';

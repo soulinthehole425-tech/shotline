@@ -45,6 +45,10 @@ objects:
   - {id: mast, shape: cylinder, position: [140, 45, -30], radius: 0.5, height: 40, color: "#22201f", finish: metal}
 
   # --- A model file from the project folder, with its own animation ---
+  # --- Sculpted shapes: a spun outline, a tapering tube, hand-placed triangles ---
+  - {id: water-tower, shape: lathe, position: [-90, 24.8, -12], profile: [[0, 0], [1.2, 0.2], [1.4, 4], [2.6, 5], [2.4, 8], [0, 9]], color: "#6b5d52", finish: metal}
+  - {id: pennant, shape: mesh, position: [140, 63, -30], points: [[0, 0, 0], [3, -0.6, 0], [0, -1.2, 0]], faces: [[0, 1, 2]], color: "#ff5a4e"}
+  - {id: cable, shape: tube, path: [[140, 64, -30], [120, 52, -20], [100, 44, -12]], radius: [0.15, 0.1, 0.05], color: "#22201f", facets: true}
   - {id: lantern, shape: model, file: models/spinner.glb, position: [-40, 24.8, 2.5], height: 1.2, clip: Spin}
   - {id: mast-light, shape: sphere, position: [140, 65.5, -30], radius: 0.9, color: "#ff5a4e", glow: true}
 

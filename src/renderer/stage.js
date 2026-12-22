@@ -105,7 +105,60 @@ function pattern(kind) {
   return out;
 }
 
-function material(o) {
+// ---------- Sculpted shapes ----------
+// lathe: an outline [[radius, height], ...] from bottom to top, spun round the upright axis (bodies, heads, vases, trunks).
+// A few points are enough: the outline is drawn as a smooth curve through them, unless facets: true keeps the corners.
+function latheGeo(o) {
+  const pts = o.profile.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y));
+  const line = o.facets ? pts : new THREE.SplineCurve(pts).getPoints(Math.min(160, pts.length * 12)).map((p) => new THREE.Vector2(Math.max(0, p.x), p.y));
+  return new THREE.LatheGeometry(line, o.sides);
+}
+// tube: a smooth line through points [[x, y, z], ...] with a thickness that can change along it (tails, tentacles, horns, limbs, cables).
+function tubeGeo(o) {
+  const curve = new THREE.CatmullRomCurve3(o.path.map(V), false, 'centripetal');
+  const segs = o.facets ? Math.max(4, o.path.length * 3) : Math.min(256, Math.max(32, o.path.length * 16)), sides = o.sides;
+  const fr = curve.computeFrenetFrames(segs, false), r = o.radii;
+  const radiusAt = (u) => { if (r.length === 1) return r[0]; const f = u * (r.length - 1), i = Math.min(r.length - 2, Math.floor(f)); return lerp(r[i], r[i + 1], ease(f - i)); };
+  const pos = [], uv = [], idx = [], ring = [];
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs, p = curve.getPointAt(u), R = radiusAt(u);
+    ring.push(p);
+    for (let j = 0; j < sides; j++) {
+      const a = j / sides * Math.PI * 2, n = fr.normals[i].clone().multiplyScalar(Math.cos(a)).addScaledVector(fr.binormals[i], Math.sin(a));
+      pos.push(p.x + n.x * R, p.y + n.y * R, p.z + n.z * R); uv.push(u, j / sides);
+    }
+  }
+  for (let i = 0; i < segs; i++) for (let j = 0; j < sides; j++) {
+    const a = i * sides + j, b = i * sides + (j + 1) % sides, c = a + sides, d = b + sides;
+    idx.push(a, b, c, b, d, c);
+  }
+  // Close both ends (separate points, so the edge stays crisp).
+  for (const [i, dir] of [[0, 1], [segs, -1]]) {
+    const c = pos.length / 3; pos.push(ring[i].x, ring[i].y, ring[i].z); uv.push(i / segs, 0.5);
+    const first = pos.length / 3;
+    for (let j = 0; j < sides; j++) { const k = (i * sides + j) * 3; pos.push(pos[k], pos[k + 1], pos[k + 2]); uv.push(i / segs, j / sides); }
+    for (let j = 0; j < sides; j++) { const a = first + j, b = first + (j + 1) % sides; if (dir > 0) idx.push(c, b, a); else idx.push(c, a, b); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+// mesh: corner points [[x, y, z], ...] and faces listing which points join, as triangles [a, b, c] or four-sided [a, b, c, d].
+function meshGeo(o) {
+  const g = new THREE.BufferGeometry(), idx = [];
+  for (const f of o.faces) { idx.push(f[0], f[1], f[2]); if (f.length === 4) idx.push(f[0], f[2], f[3]); }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(o.points.flat(), 3));
+  g.setIndex(idx);
+  g.computeBoundingBox();
+  const b = g.boundingBox, s = b.getSize(new THREE.Vector3()), big = Math.max(s.x, s.y, s.z) || 1; // a flat projection, so textures still land
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(o.points.flatMap(([x, y, z]) => [(x - b.min.x + (z - b.min.z) * 0.5) / big, (y - b.min.y) / big]), 2));
+  g.computeVertexNormals();
+  return g;
+}
+const SCULPTED = new Set(['lathe', 'tube', 'mesh']);
+
+function material(o, geo) {
   if (o.glow) return new THREE.MeshBasicMaterial({ color: new THREE.Color(o.color).multiplyScalar(2.4 * o.glow) }); // bright enough to bloom
   const f = { ...(FINISH[o.finish] || FINISH.matte) };
   if (o.roughness != null) f.roughness = o.roughness;
@@ -114,11 +167,14 @@ function material(o) {
   if (f.sheen) f.sheenColor = new THREE.Color(o.color).lerp(new THREE.Color('#ffffff'), 0.5);
   const m = physical ? new THREE.MeshPhysicalMaterial({ color: o.color, ...f }) : new THREE.MeshStandardMaterial({ color: o.color, ...f });
   if (o.texture && PATTERN[o.texture]) {
-    const pt = PATTERN[o.texture], src = pattern(o.texture), big = Math.max(...(o.size || [o.radius * 2 || 1, o.height || o.radius * 2 || 1, 1]));
+    geo.computeBoundingBox();
+    const pt = PATTERN[o.texture], src = pattern(o.texture), big = Math.max(1e-3, ...geo.boundingBox.getSize(new THREE.Vector3()).toArray());
     const reps = Math.max(1, Math.round(big / pt.tile));
     const use = (t) => { const c = t.clone(); c.repeat.set(reps, reps); return c; };
     m.map = use(src.tint); m.bumpMap = use(src.bump); m.bumpScale = pt.bump; m.roughnessMap = m.map;
   }
+  if (o.facets) m.flatShading = true; // the low-poly look: every face lit on its own
+  if (SCULPTED.has(o.shape)) m.side = THREE.DoubleSide; // an open outline or hand-made faces look right from both sides
   return m;
 }
 
@@ -326,15 +382,19 @@ export class Stage {
       else {
         let geo;
         if (o.shape === 'box') geo = o.round > 0 ? new RoundedBoxGeometry(...o.size, 3, Math.min(o.round, Math.min(...o.size) / 2)) : new THREE.BoxGeometry(...o.size);
-        else if (o.shape === 'capsule') geo = new THREE.CapsuleGeometry(o.radius, Math.max(0, o.height - 2 * o.radius), 8, 32);
-        else if (o.shape === 'sphere') geo = new THREE.SphereGeometry(o.radius, 48, 24);
-        else if (o.shape === 'cylinder') geo = new THREE.CylinderGeometry(o.top ?? o.radius, o.radius, o.height, Math.max(32, Math.min(96, Math.round(o.radius))));
-        else if (o.shape === 'cone') geo = new THREE.ConeGeometry(o.radius, o.height, 48);
-        node = new THREE.Mesh(geo, material(o));
+        else if (o.shape === 'capsule') geo = new THREE.CapsuleGeometry(o.radius, Math.max(0, o.height - 2 * o.radius), o.sides ? Math.max(1, Math.round(o.sides / 4)) : 8, o.sides || 32);
+        else if (o.shape === 'sphere') geo = new THREE.SphereGeometry(o.radius, o.sides || 48, Math.max(2, Math.round((o.sides || 48) / 2)));
+        else if (o.shape === 'cylinder') geo = new THREE.CylinderGeometry(o.top ?? o.radius, o.radius, o.height, o.sides || Math.max(32, Math.min(96, Math.round(o.radius))));
+        else if (o.shape === 'cone') geo = new THREE.ConeGeometry(o.radius, o.height, o.sides || 48);
+        else if (o.shape === 'lathe') geo = latheGeo(o);
+        else if (o.shape === 'tube') geo = tubeGeo(o);
+        else if (o.shape === 'mesh') geo = meshGeo(o);
+        node = new THREE.Mesh(geo, material(o, geo));
         node.castShadow = !o.glow; node.receiveShadow = !o.glow;
       }
       node.position.set(...o.position);
       node.rotation.set(...o.rotation.map((r) => r * Math.PI / 180));
+      if (o.scale && o.shape !== 'model') Array.isArray(o.scale) ? node.scale.set(...o.scale) : node.scale.setScalar(o.scale); // a model scales its file instead
       node.name = o.id;
       this.byId.set(o.id, node);
       if (o.animate && o.animate.path) this.animated.push({ node, path: o.animate.path, rest: o.rotation });

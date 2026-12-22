@@ -46,6 +46,9 @@ back into `scene.yaml`, keeping your comments.
   box edges, reflections of the sky, soft shadows that follow the camera's subject, contact shadows (ambient
   occlusion), glow that blooms, and lens focus with background blur. Playback draws quickly; a paused frame,
   exports, thumbnails and storyboards get every effect.
+- Sculpted shapes for curved and living things: `lathe` (an outline spun round), `tube` (a smooth line with a
+  thickness that can taper) and `mesh` (hand-placed triangles), plus `facets: true` for a low-poly look and
+  `scale` to stretch any shape. The Lantern Koi project is an example.
 - 3D models: `.glb`/`.gltf` files in a project's `models/` folder (`shape: model`), scaled to a height,
   with their own animations played in time with the film (or with the steps of a walking group).
 

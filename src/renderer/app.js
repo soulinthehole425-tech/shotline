@@ -864,6 +864,11 @@ async function smoke() {
     const lantern = stage.byId.get('lantern'), inner = lantern && lantern.children[0];
     const turn = (t) => { stage.update(t); return inner ? inner.getObjectByName('spinner').quaternion.y : null; };
     const size = inner ? new THREE.Box3().setFromObject(inner).getSize(new THREE.Vector3()).y : 0, q0 = turn(0), q1 = turn(1);
+    // Sculpted shapes build real surfaces: the right size, no broken numbers.
+    const built = ['water-tower', 'pennant', 'cable'].map((id) => { const m = stage.byId.get(id), g = m && m.geometry; if (!g) return { id, missing: true };
+      g.computeBoundingBox(); const s = g.boundingBox.getSize(new THREE.Vector3()), p = g.attributes.position.array;
+      return { id, points: p.length / 3, size: s.toArray().map((v) => Math.round(v * 10) / 10), finite: p.every(Number.isFinite), flat: !!m.material.flatShading }; });
+    step('sculpted shapes', built, built.every((b) => !b.missing && b.finite && b.points >= 3) && Math.abs(built[0].size[1] - 9) < 0.3 && Math.abs(built[1].size[0] - 3) < 0.01 && built[1].flat && built[2].flat && built[2].size[0] > 39);
     step('model loads and animates', { problems: stage.problems, height: Math.round(size * 100) / 100, q0, q1 }, !stage.problems.length && Math.abs(size - 1.2) < 0.02 && Math.abs(q1 - q0) > 0.5);
     await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
     state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);
