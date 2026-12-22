@@ -1,10 +1,11 @@
 {
   "name": "shotline",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Plan camera shots in 3D. Chat with Claude Code or Codex, watch the preview update live, export MP4.",
   "main": "src/main/main.js",
   "private": true,
   "scripts": {
+    "postinstall": "node scripts/vendor-three.mjs",
     "start": "electron .",
     "smoke": "electron . --smoke",
     "dist": "electron-builder",

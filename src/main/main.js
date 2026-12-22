@@ -40,6 +40,26 @@ function seedProjects() {
       }
     } catch { /* leave it; the app falls back to another film */ }
   }
+  refreshGuides(from);
+}
+
+// Every film folder's AI guide (AGENTS.md, CLAUDE.md) that is an untouched copy of an older Shotline's is swapped
+// for this version's, so the AI learns new features after an update. A guide the person changed is left alone.
+function refreshGuides(from) {
+  let old;
+  try { old = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, 'old-guides.json'), 'utf8'))); } catch { return; }
+  const hash = (t) => require('crypto').createHash('sha256').update(t.replace(/\r\n/g, '\n')).digest('hex');
+  const fresh = {};
+  for (const f of ['AGENTS.md', 'CLAUDE.md']) { try { fresh[f] = fs.readFileSync(path.join(from, 'the-climb', f), 'utf8'); } catch { /* not shipped */ } }
+  let dirs = [];
+  try { dirs = fs.readdirSync(projectsDir(), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(projectsDir(), d.name)); } catch { return; }
+  for (const dir of dirs) for (const [f, text] of Object.entries(fresh)) {
+    const file = path.join(dir, f);
+    try {
+      const cur = fs.readFileSync(file, 'utf8');
+      if (hash(cur) !== hash(text) && old.has(hash(cur))) fs.writeFileSync(file, text);
+    } catch { /* no guide here: not one of ours to add */ }
+  }
 }
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);

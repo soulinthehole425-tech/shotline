@@ -3,3 +3,4 @@ smoke-output/
 projects/*/exports/
 out/
 dist/
+src/vendor/

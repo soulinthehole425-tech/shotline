@@ -181,7 +181,7 @@ function material(o, geo) {
 // ---------- Models (glTF / GLB files in the project folder) ----------
 const gltf = new GLTFLoader();
 const draco = new DRACOLoader();
-draco.setDecoderPath(new URL('../../node_modules/three/examples/jsm/libs/draco/gltf/', import.meta.url).href);
+draco.setDecoderPath(new URL('../vendor/three-addons/libs/draco/gltf/', import.meta.url).href);
 gltf.setDRACOLoader(draco); gltf.setMeshoptDecoder(MeshoptDecoder);
 const modelFiles = new Map(); // url (with the file's date) -> loading
 const loadModel = (url) => { if (!modelFiles.has(url)) modelFiles.set(url, gltf.loadAsync(url)); return modelFiles.get(url); };
