@@ -148,7 +148,7 @@ function listExports() {
       const kind = f.endsWith('.pdf') ? 'storyboard' : 'video';
       return { name: f, file: path.join(dir, f), mtime: st.mtimeMs, size: st.size, kind, preview: kind === 'storyboard' ? sheetPreview(dir, f) : null };
     })
-    .sort((a, b) => b.mtime - a.mtime).slice(0, 60);
+    .sort((a, b) => b.mtime - a.mtime).slice(0, 300);
 }
 function watchExports() {
   const dir = rendersDir();
@@ -236,7 +236,7 @@ ipcMain.handle('project:open', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Open a Shotline project folder', properties: ['openDirectory'] });
   if (r.canceled || !r.filePaths[0]) return { ok: false };
   const res = openProject(r.filePaths[0]);
-  if (res.ok) win.webContents.reload();
+  if (res.ok) reloadPage();
   if (!res.ok) dialog.showMessageBox(win, { type: 'warning', message: res.error, detail: 'Pick a folder that has a scene.yaml file in it.' });
   return res;
 });
@@ -245,7 +245,7 @@ ipcMain.handle('project:list', () => listProjects());
 ipcMain.handle('project:switch', (_e, dir) => {
   if (!listProjects().some((p) => p.dir === dir)) return { ok: false, error: 'Unknown project.' };
   const r = openProject(dir);
-  if (r.ok) win.webContents.reload();
+  if (r.ok) reloadPage();
   return r;
 });
 const isExport = (file) => listExports().some((x) => x.file === file);
@@ -289,6 +289,16 @@ ipcMain.handle('file:reveal', (_e, file) => { if (isExport(file)) shell.showItem
 ipcMain.handle('file:open', (_e, file) => (isExport(file) ? shell.openPath(file) : 'Not an export of this project.'));
 ipcMain.handle('settings:set', (_e, patch) => { saveSettings(patch); return settings; });
 
+// An export belongs to the page that started it. If that page goes away (another film opened, or it crashed),
+// stop FFmpeg and throw the half-made file away, or every later export would be refused as "already running".
+function dropJob() {
+  if (!job) return;
+  const j = job; job = null;
+  try { j.proc.kill(); } catch { /* already gone */ }
+  j.proc.once('close', () => fs.rm(j.part, { force: true }, () => {}));
+  if (j.proc.exitCode !== null || j.proc.signalCode !== null) fs.rm(j.part, { force: true }, () => {});
+}
+function reloadPage() { dropJob(); win.webContents.reload(); }
 ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown, shots }) => {
   if (job) return { ok: false, error: 'An export is already running.' };
   const file = SMOKE ? path.join(ROOT, 'smoke-output', 'smoke.mp4') : nextExportPath(film);
@@ -388,6 +398,7 @@ function createWindow() {
   else win.once('ready-to-show', () => { win.setOpacity(0); win.showInactive(); }); // invisible, but it still paints for screenshots
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('render-process-gone', dropJob);
 }
 
 // One Shotline window: opening it again (or with --project=<folder>) switches the open window to that project.
@@ -396,7 +407,7 @@ if (!PRIMARY) app.quit();
 app.on('second-instance', (_e, argv) => {
   if (!win) return;
   const dir = argVal('project', argv);
-  if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) win.webContents.reload(); }
+  if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) reloadPage(); }
   if (win.isMinimized()) win.restore();
   win.focus();
 });

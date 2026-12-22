@@ -473,6 +473,13 @@ function renderPopover() {
 function renderAll() { applyTheme(); renderHeader(); renderSide(); renderNotices(); renderTransport(); renderTimeline(); renderPopover(); }
 
 // ---------- Actions ----------
+// Opening another film reloads the page, which would stop an export or storyboard half-way.
+function busy() {
+  if (!state.exp.active && !state.board.active) return false;
+  state.warnings = [`Wait for the ${state.exp.active ? 'export' : 'storyboard'} to finish (or cancel it) before opening another film.`];
+  state.pop = null; renderPopover(); renderNotices();
+  return true;
+}
 function showProblem(r) { if (r && r.ok === false && r.error) { state.warnings = [r.error]; renderNotices(); } return r; }
 const patch = (k, value, label) => api.call('scene:patch', { path: ['shots', state.sel, k], value, label }).then(showProblem);
 function selectShot(i) {
@@ -521,14 +528,14 @@ document.addEventListener('click', async (ev) => {
     case 'tab': if (v === 'shot') closeViewport(); state.tab = v; renderSide(); break; // the Shot tab edits the film, so show the film
     case 'theme': state.settings = await api.call('settings:set', { theme: v }); renderAll(); break;
     case 'pop': state.pop = state.pop === v || !v ? null : v; if (state.pop === 'projects') state.projects = await api.call('project:list'); renderHeader(); renderPopover(); break;
-    case 'switch-project': closeViewport(); if (!el.classList.contains('on')) await api.call('project:switch', el.dataset.f); state.pop = null; renderPopover(); break;
+    case 'switch-project': if (busy()) break; closeViewport(); if (!el.classList.contains('on')) await api.call('project:switch', el.dataset.f); state.pop = null; renderPopover(); break;
     case 'play-render': state.playing_render = v; showInViewport(v); renderSide(); break;
     case 'close-view': closeViewport(); break;
     case 'scene': goToScene(+el.dataset.i); break;
     case 'v-play': toggleVideo(); break;
     case 'v-prev': { const cv = state.video, vid = videoEl(); if (cv && vid && cv.shots.length) { const i = videoSceneAt(vid.currentTime); goToScene(vid.currentTime - videoStart(i) > 0.7 ? i : i - 1); } break; }
     case 'v-next': if (state.video && videoEl()) goToScene(videoSceneAt(videoEl().currentTime) + 1); break;
-    case 'open': state.pop = null; renderPopover(); await api.call('project:open'); break;
+    case 'open': if (busy()) break; state.pop = null; renderPopover(); await api.call('project:open'); break;
     case 'reveal': api.call('project:reveal'); break;
     case 'undo': showProblem(await api.call('scene:undo', +el.dataset.id)); break;
     case 'guides': state.guides = !state.guides; renderTransport(); break;

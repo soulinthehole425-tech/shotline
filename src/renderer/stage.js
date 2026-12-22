@@ -260,6 +260,7 @@ export class Stage {
       const w = new THREE.Vector3(); this.byId.get(shot.follow).getWorldPosition(w);
       pos.add(w); tgt.add(w);
     }
+    if (pos.distanceTo(tgt) < 0.01) tgt.z -= 1; // camera on its own aim point: look ahead instead of drawing nothing
     const p = ease(clamp01(local / shot.length)), a = shot.amount;
     const d = pos.distanceTo(tgt);
     switch (shot.move) {
