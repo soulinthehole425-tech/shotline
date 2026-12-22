@@ -80,6 +80,7 @@ function readScene(initial) {
   if (!initial && text === project.text) return;
   const prevText = project.text, prevScene = project.scene;
   const { scene, errors, warnings } = parseScene(text);
+  if (scene) linkModels(scene.objects, warnings);
   const fromApp = project.lastAppWrite !== null && text === project.lastAppWrite;
   project.lastAppWrite = null;
   project.text = text;
@@ -93,6 +94,19 @@ function readScene(initial) {
   }
   project.pendingLabel = null;
   send('scene:update', { scene: project.scene, errors, warnings, history: publicHistory(), changedAt: Date.now(), fresh: entry ? entry.id : null, file: project.file });
+}
+
+// Model files are read from the project folder. The address carries the file's date, so a replaced file is loaded again.
+function linkModels(list, warnings) {
+  for (const o of list) {
+    if (o.children) linkModels(o.children, warnings);
+    if (o.shape !== 'model' || !o.file) continue;
+    const full = path.resolve(project.dir, o.file);
+    let st = null;
+    try { if (full.startsWith(path.resolve(project.dir) + path.sep)) st = fs.statSync(full); } catch { /* missing */ }
+    if (st && st.isFile()) o.url = `app://shotline/__project/${o.file.split('/').map(encodeURIComponent).join('/')}?v=${Math.round(st.mtimeMs)}`;
+    else warnings.push(`${o.id}: can't find ${o.file} in the project folder. A pink stand-in shows where it goes.`);
+  }
 }
 
 function openProject(dir) {
@@ -168,7 +182,7 @@ function watchExports() {
   project.exportWatcher = w;
 }
 // Send a render to the preview. Videos ask for pieces of the file (that's how jumping to a point works), so answer with just that piece.
-const MIME = { '.mp4': 'video/mp4', '.png': 'image/png', '.pdf': 'application/pdf' };
+const MIME = { '.mp4': 'video/mp4', '.png': 'image/png', '.pdf': 'application/pdf', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ktx2': 'image/ktx2' };
 function serveFile(file, range) {
   const size = fs.statSync(file).size, m = /^bytes=(\d*)-(\d*)$/.exec(range || '');
   const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
@@ -416,6 +430,11 @@ app.whenReady().then(() => {
   if (!PRIMARY) return;
   protocol.handle('app', (req) => {
     const rel = decodeURIComponent(new URL(req.url).pathname);
+    if (rel.startsWith('/__project/') && project.dir) { // model files (and their textures) from the open film's folder
+      const base = path.resolve(project.dir), file = path.resolve(base, rel.slice('/__project/'.length));
+      if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response('Not found', { status: 404 });
+      return serveFile(file, req.headers.get('range'));
+    }
     if (rel.startsWith('/__exports/')) {
       const name = path.basename(rel);
       const file = path.join(rendersDir(), name);
@@ -429,7 +448,7 @@ app.whenReady().then(() => {
   loadSettings();
   seedProjects();
   // The self-test works on its own fresh copy of the sample, never on your projects.
-  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'test', 'sample', 'scene.yaml'), path.join(dir, 'scene.yaml')); process.argv.push(`--project=${dir}`); }
+  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.cpSync(path.join(ROOT, 'test', 'sample'), dir, { recursive: true }); process.argv.push(`--project=${dir}`); }
   const asked = argVal('project');
   const start = asked ? path.resolve(asked)
     : (!SMOKE && settings.lastProject && fs.existsSync(path.join(settings.lastProject, 'scene.yaml'))) ? settings.lastProject : sampleDir();

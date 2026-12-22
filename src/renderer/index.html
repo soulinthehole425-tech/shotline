@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app:; media-src 'self' app:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app: 'sha256-p2wJOWN8rB9YvERkPNjvIDxkJTxs+fOHzf3zG8iFAQc=' 'wasm-unsafe-eval'; connect-src 'self' app: data: blob:; worker-src 'self' app: blob:; media-src 'self' app:">
 <title>Shotline</title>
 <link rel="stylesheet" href="styles.css">
+<script type="importmap">{"imports":{"three":"../../node_modules/three/build/three.module.js","three/addons/":"../../node_modules/three/examples/jsm/"}}</script>
 </head>
 <body>
 <div class="app">

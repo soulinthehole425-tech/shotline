@@ -1,5 +1,16 @@
 // Builds the 3D scene from scene.yaml data, moves the camera for each shot, and draws frames.
-import * as THREE from '../../node_modules/three/build/three.module.js';
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
 
 export const PRESETS = {
   'golden-hour': { sky: '#d98a55', horizon: '#f0b67c', fogNear: 160, fogFar: 1100, sun: '#ffbf80', sunI: 3.2, sunDir: [-0.75, 0.2, -0.4], disc: '#ffe2b0', discR: 70, hemiSky: '#ffd9b0', hemiGround: '#6a4434', hemiI: 1.6, exposure: 1.15 },
@@ -27,12 +38,120 @@ const WIND_SPEED = 16; // metres per second at wind: 1
 const JUMP = 8; // moving faster than this (m/s) is a cut in position, not walking
 const STORM = new THREE.Color('#b7bfc9'); // storm air: a little darker than the flakes, so the snow reads
 
-export function setupRenderer(renderer) {
+// live: the on-screen preview, which must keep up with playback. It works out shading and glow at lower detail;
+// exports, thumbnails and storyboards get full detail.
+export function setupRenderer(renderer, live = false) {
+  renderer.shotlineLive = live;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   return renderer;
 }
+
+// ---------- Surfaces ----------
+// How a surface reacts to light. Anything not matte also picks up reflections of the sky.
+const FINISH = {
+  matte: { roughness: 0.88, metalness: 0 },
+  satin: { roughness: 0.5, metalness: 0 },
+  glossy: { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08 },
+  metal: { roughness: 0.32, metalness: 1 },
+  chrome: { roughness: 0.06, metalness: 1 },
+  glass: { roughness: 0.04, metalness: 0, transmission: 1, thickness: 0.4, ior: 1.5 },
+  cloth: { roughness: 0.95, metalness: 0, sheen: 1, sheenRoughness: 0.6 },
+  skin: { roughness: 0.55, metalness: 0, sheen: 0.25, sheenRoughness: 0.5 }
+};
+// Surface detail drawn by code, no image files: bumps, a little colour variation and rough/smooth patches.
+// tile: metres one repeat covers; bump: depth; vary: how much the colour varies.
+const PATTERN = {
+  rock: { tile: 4, bump: 3, vary: 0.4 }, concrete: { tile: 1.5, bump: 0.5, vary: 0.16 }, wood: { tile: 1.2, bump: 0.8, vary: 0.28 },
+  bark: { tile: 1.5, bump: 4, vary: 0.45 }, fabric: { tile: 0.3, bump: 0.8, vary: 0.15 }, metal: { tile: 0.8, bump: 0.15, vary: 0.1 },
+  snow: { tile: 3, bump: 0.6, vary: 0.06 }, grass: { tile: 1, bump: 1.5, vary: 0.35 }, skin: { tile: 0.3, bump: 0.1, vary: 0.05 }
+};
+const patterns = new Map();
+function pattern(kind) {
+  if (patterns.has(kind)) return patterns.get(kind);
+  const N = 256, r = rng(kind.split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+  // Value noise that wraps around, so the pattern tiles without seams. cx, cy: cells across and down.
+  const layer = (cx, cy = cx) => {
+    const g = Array.from({ length: cx * cy }, r), at = (i, j) => g[(j % cy) * cx + (i % cx)];
+    return (x, y) => {
+      const fx = x / N * cx, fy = y / N * cy, ix = Math.floor(fx), iy = Math.floor(fy), sx = ease(fx - ix), sy = ease(fy - iy);
+      return lerp(lerp(at(ix, iy), at(ix + 1, iy), sx), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), sx), sy);
+    };
+  };
+  const fbm = (octs) => { const ls = octs.map(([cx, cy, w]) => [layer(cx, cy), w]), sum = octs.reduce((a, o) => a + o[2], 0); return (x, y) => ls.reduce((a, [l, w]) => a + l(x, y) * w, 0) / sum; };
+  let f;
+  if (kind === 'rock') { const n = fbm([[4, 4, 1], [8, 8, 0.6], [16, 16, 0.35], [32, 32, 0.2], [64, 64, 0.12]]); f = (x, y) => Math.pow(n(x, y), 1.4) * 1.3; }
+  else if (kind === 'concrete') { const n = fbm([[8, 8, 0.5], [64, 64, 1], [128, 128, 0.7]]); f = n; }
+  else if (kind === 'wood') { const n = fbm([[2, 4, 1], [4, 8, 0.5]]), g = layer(6, 128); f = (x, y) => 0.6 * (0.5 + 0.5 * Math.sin((y / N * 7 + n(x, y) * 2.5) * Math.PI * 2)) + 0.4 * g(x, y); }
+  else if (kind === 'bark') { const n = fbm([[12, 2, 1], [24, 4, 0.6], [48, 8, 0.3]]); f = (x, y) => Math.pow(n(x, y), 1.8) * 1.6; }
+  else if (kind === 'fabric') { const n = layer(64), k = 32 / N; f = (x, y) => { const over = (Math.floor(x * k) + Math.floor(y * k)) % 2, a = Math.abs(Math.sin(Math.PI * x * k)), b = Math.abs(Math.sin(Math.PI * y * k)); return 0.75 * (over ? a : b) + 0.25 * n(x, y); }; }
+  else if (kind === 'metal') { const n = fbm([[2, 128, 1], [4, 256, 0.6], [8, 8, 0.4]]); f = n; }
+  else if (kind === 'snow') { const n = fbm([[8, 8, 1], [32, 32, 0.4]]), s = layer(256); f = (x, y) => n(x, y) * 0.85 + (s(x, y) > 0.93 ? 0.3 : 0); }
+  else if (kind === 'grass') { const n = fbm([[64, 16, 1], [128, 32, 0.8], [8, 8, 0.5]]); f = n; }
+  else { const n = fbm([[32, 32, 1], [128, 128, 0.5]]); f = n; }
+  const bump = document.createElement('canvas'), tint = document.createElement('canvas');
+  bump.width = bump.height = tint.width = tint.height = N;
+  const bi = bump.getContext('2d').createImageData(N, N), ti = tint.getContext('2d').createImageData(N, N), vary = PATTERN[kind].vary;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const v = clamp01(f(x, y)), i = (y * N + x) * 4, c = Math.round(255 * (1 - vary * (1 - v)));
+    bi.data[i] = bi.data[i + 1] = bi.data[i + 2] = Math.round(v * 255); bi.data[i + 3] = 255;
+    ti.data[i] = ti.data[i + 1] = ti.data[i + 2] = c; ti.data[i + 3] = 255;
+  }
+  bump.getContext('2d').putImageData(bi, 0, 0); tint.getContext('2d').putImageData(ti, 0, 0);
+  const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+  const out = { bump: tex(bump, false), tint: tex(tint, true) };
+  patterns.set(kind, out);
+  return out;
+}
+
+function material(o) {
+  if (o.glow) return new THREE.MeshBasicMaterial({ color: new THREE.Color(o.color).multiplyScalar(2.4 * o.glow) }); // bright enough to bloom
+  const f = { ...(FINISH[o.finish] || FINISH.matte) };
+  if (o.roughness != null) f.roughness = o.roughness;
+  if (o.metalness != null) f.metalness = o.metalness;
+  const physical = f.clearcoat || f.transmission || f.sheen;
+  if (f.sheen) f.sheenColor = new THREE.Color(o.color).lerp(new THREE.Color('#ffffff'), 0.5);
+  const m = physical ? new THREE.MeshPhysicalMaterial({ color: o.color, ...f }) : new THREE.MeshStandardMaterial({ color: o.color, ...f });
+  if (o.texture && PATTERN[o.texture]) {
+    const pt = PATTERN[o.texture], src = pattern(o.texture), big = Math.max(...(o.size || [o.radius * 2 || 1, o.height || o.radius * 2 || 1, 1]));
+    const reps = Math.max(1, Math.round(big / pt.tile));
+    const use = (t) => { const c = t.clone(); c.repeat.set(reps, reps); return c; };
+    m.map = use(src.tint); m.bumpMap = use(src.bump); m.bumpScale = pt.bump; m.roughnessMap = m.map;
+  }
+  return m;
+}
+
+// ---------- Models (glTF / GLB files in the project folder) ----------
+const gltf = new GLTFLoader();
+const draco = new DRACOLoader();
+draco.setDecoderPath(new URL('../../node_modules/three/examples/jsm/libs/draco/gltf/', import.meta.url).href);
+gltf.setDRACOLoader(draco); gltf.setMeshoptDecoder(MeshoptDecoder);
+const modelFiles = new Map(); // url (with the file's date) -> loading
+const loadModel = (url) => { if (!modelFiles.has(url)) modelFiles.set(url, gltf.loadAsync(url)); return modelFiles.get(url); };
+
+// ---------- Finishing: soft contact shadows, glow, depth of field ----------
+const FX = 1; // sky, sun and snow are drawn, but left out of shadowing and focus
+const pipes = new WeakMap(); // one set of effects per drawing surface
+function pipeFor(renderer, scene) {
+  let p = pipes.get(renderer);
+  if (p) return p;
+  const live = renderer.shotlineLive;
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: live ? 2 : 4 }));
+  const solids = new THREE.PerspectiveCamera(); // the camera, seeing only solid things
+  const render = new RenderPass(scene, solids);
+  const ao = new GTAOPass(scene, solids, 1, 1);
+  ao.updateGtaoMaterial({ radius: 1.2, distanceExponent: 1, thickness: 1.5, distanceFallOff: 1, scale: 1.1, samples: live ? 8 : 16 });
+  if (live) { const full = ao.setSize.bind(ao); ao.setSize = (w, h) => full(Math.ceil(w / 2), Math.ceil(h / 2)); } // shading at half size: soft anyway
+  ao.blendIntensity = 0.9;
+  const dof = new BokehPass(scene, solids, { focus: 10, aperture: 0.0002, maxblur: 0.01 });
+  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.45, 0.5, 2.2);
+  [render, ao, dof, bloom, new OutputPass()].forEach((x) => composer.addPass(x));
+  p = { composer, render, ao, dof, bloom, solids, pmrem: new THREE.PMREMGenerator(renderer), env: new Map(), w: 0, h: 0 };
+  pipes.set(renderer, p);
+  return p;
+}
+const SIZE = new THREE.Vector2();
 
 // Where a path puts something at film time t. Positions move at a steady speed between points; turns ease.
 function samplePath(keys, prop, t, eased) {
@@ -127,7 +246,8 @@ export class Stage {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     Object.assign(this.sun.shadow.camera, { left: -320, right: 320, top: 320, bottom: -320, near: 1, far: 2400 });
-    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.bias = -0.0002;
+    this.sun.shadow.radius = 3;
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
     // Sky dome with a horizon-to-top gradient, and a sun or moon disc.
@@ -141,6 +261,8 @@ export class Stage {
     this.sky = new THREE.Mesh(skyGeo, this.skyMat);
     this.disc = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.MeshBasicMaterial({ fog: false, toneMapped: false }));
     this.scene.add(this.sky, this.disc);
+    this.sky.layers.set(FX); this.disc.layers.set(FX);
+    this.gen = 0; this.ready = Promise.resolve(); this.problems = []; this.mixers = [];
 
     // Snow: flakes in a box that travels with the camera. Each flake's place is worked out from film time,
     // so scrubbing, previews and exports always show the same snowfall.
@@ -163,6 +285,7 @@ export class Stage {
     }));
     this.snow.frustumCulled = this.gust.frustumCulled = false;
     this.snow.renderOrder = 5; this.gust.renderOrder = 6;
+    this.snow.layers.set(FX); this.gust.layers.set(FX);
     this.scene.add(this.snow, this.gust);
     this.fogColor = new THREE.Color(); this.tmpA = new THREE.Color(); this.tmpB = new THREE.Color();
   }
@@ -175,34 +298,39 @@ export class Stage {
     this.skyMat.uniforms.horizon.value.set(p.horizon);
     this.scene.fog = new THREE.Fog(p.horizon, p.fogNear, p.fogFar);
     this.scene.background = new THREE.Color(p.horizon);
-    this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = p.hemiI;
+    this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = p.hemiI * 0.6; // the rest comes from the sky's reflections
     this.sun.color.set(p.sun); this.sun.intensity = p.sunI;
     const d = V(p.sunDir).normalize();
+    this.sunDir = d;
     this.sun.position.copy(d.clone().multiplyScalar(900));
     this.disc.position.copy(d.clone().multiplyScalar(3500));
     this.disc.scale.setScalar(p.discR || 0.001);
     this.disc.visible = p.discR > 0;
-    this.disc.material.color.set(p.disc);
+    this.disc.material.color.set(p.disc).multiplyScalar(3); // bright enough to glow
     this.exposure = p.exposure;
     return p;
   }
 
   build(data) {
-    this.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+    this.root.traverse((o) => {
+      if (o.userData.shared) return; // a model's parts belong to the loaded file, used again next time
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) { for (const k of ['map', 'bumpMap']) if (o.material[k]) o.material[k].dispose(); o.material.dispose(); }
+    });
     this.root.clear();
-    this.animated = []; this.limbs = []; this.byId.clear();
+    this.animated = []; this.limbs = []; this.mixers = []; this.byId.clear();
+    this.problems = []; const gen = ++this.gen, pending = [];
     const make = (o, parent, walker = null) => {
       let node;
-      if (o.shape === 'group') node = new THREE.Group();
+      if (o.shape === 'group' || o.shape === 'model') node = new THREE.Group();
       else {
         let geo;
-        if (o.shape === 'box') geo = new THREE.BoxGeometry(...o.size);
+        if (o.shape === 'box') geo = o.round > 0 ? new RoundedBoxGeometry(...o.size, 3, Math.min(o.round, Math.min(...o.size) / 2)) : new THREE.BoxGeometry(...o.size);
+        else if (o.shape === 'capsule') geo = new THREE.CapsuleGeometry(o.radius, Math.max(0, o.height - 2 * o.radius), 8, 32);
         else if (o.shape === 'sphere') geo = new THREE.SphereGeometry(o.radius, 48, 24);
         else if (o.shape === 'cylinder') geo = new THREE.CylinderGeometry(o.top ?? o.radius, o.radius, o.height, Math.max(32, Math.min(96, Math.round(o.radius))));
         else if (o.shape === 'cone') geo = new THREE.ConeGeometry(o.radius, o.height, 48);
-        const mat = o.glow ? new THREE.MeshBasicMaterial({ color: o.color, toneMapped: false })
-          : new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.92, metalness: 0.02 });
-        node = new THREE.Mesh(geo, mat);
+        node = new THREE.Mesh(geo, material(o));
         node.castShadow = !o.glow; node.receiveShadow = !o.glow;
       }
       node.position.set(...o.position);
@@ -213,16 +341,49 @@ export class Stage {
       else if (o.animate) this.animated.push({ node, from: V(o.position), to: V(o.animate.to), start: o.animate.start, end: o.animate.end });
       if (o.walk && o.animate) walker = { move: this.animated[this.animated.length - 1], stride: o.walk };
       if (o.swing && walker) this.limbs.push({ node, walker, rest: o.rotation[0], swing: o.swing, phase: o.phase });
+      if (o.shape === 'model') pending.push(this.placeModel(node, o, walker, gen));
       (o.children || []).forEach((c) => make(c, node, walker));
       parent.add(node);
     };
     data.objects.forEach((o) => make(o, this.root));
     this.data = data;
     this.lightingName = null;
+    this.ready = Promise.all(pending).then(() => {});
+    this.version = (this.version || 0) + 1;
+  }
+
+  // Loads a model file into its group: scaled to height, standing with its feet on the group's position.
+  async placeModel(node, o, walker, gen) {
+    let g = null;
+    try { if (o.url) g = await loadModel(o.url); } catch (e) { this.problems.push(`${o.id}: couldn't read ${o.file} (${e.message || e}).`); }
+    if (this.gen !== gen) return;
+    if (!g) { // a stand-in the same size, so the shot can still be framed
+      const h = o.height || 1.8, box = new THREE.Mesh(new THREE.BoxGeometry(h * 0.35, h, h * 0.35), new THREE.MeshStandardMaterial({ color: '#d0399a', roughness: 0.6 }));
+      box.position.y = h / 2; box.castShadow = true; node.add(box);
+      return;
+    }
+    const m = cloneModel(g.scene);
+    m.traverse((c) => { if (c.isMesh) { c.castShadow = c.receiveShadow = true; c.userData.shared = true; } });
+    const size = new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3());
+    if (o.height) m.scale.multiplyScalar(o.height / Math.max(1e-6, size.y));
+    if (o.scale) Array.isArray(o.scale) ? m.scale.multiply(V(o.scale)) : m.scale.multiplyScalar(o.scale);
+    m.updateMatrixWorld(true);
+    const b = new THREE.Box3().setFromObject(m);
+    m.position.x -= (b.min.x + b.max.x) / 2; m.position.y -= b.min.y; m.position.z -= (b.min.z + b.max.z) / 2;
+    node.add(m);
+    if (o.clip != null) {
+      const list = g.animations || [];
+      const clip = typeof o.clip === 'number' ? list[o.clip] : list.find((a) => a.name.toLowerCase() === String(o.clip).toLowerCase());
+      if (!clip) this.problems.push(`${o.id}: ${o.file} has no animation "${o.clip}".${list.length ? ` It has: ${list.map((a) => a.name).join(', ')}.` : ' It has none.'}`);
+      else { const mixer = new THREE.AnimationMixer(m); mixer.clipAction(clip).play(); this.mixers.push({ mixer, clip, walker, speed: o.clip_speed || 1 }); }
+    }
+    this.update(this.lastT || 0);
+    this.version++; // the picture changed
   }
 
   // Move animated objects to film time t (seconds).
   update(t) {
+    this.lastT = t;
     for (const a of this.animated) {
       if (a.path) {
         const at = samplePath(a.path, 'at', t, false), rot = samplePath(a.path, 'rotation', t, true);
@@ -239,6 +400,8 @@ export class Stage {
       const [lo, hi] = l.swing, s = Math.sin((walked(m, t) / l.walker.stride + l.phase) * Math.PI * 2);
       l.node.rotation.x = lerp(l.rest, (lo + hi) / 2 + (hi - lo) / 2 * s, clamp01(speed / 0.5)) * Math.PI / 180;
     }
+    // A model's own animation runs with film time; inside a walking group, one loop of it is two steps.
+    for (const m of this.mixers) m.mixer.setTime(m.walker ? walked(m.walker.move, t) / m.walker.stride * m.clip.duration : t * m.speed);
     this.root.updateMatrixWorld(true);
   }
 
@@ -293,8 +456,10 @@ export class Stage {
     camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hfov / 2) / aspect));
     camera.aspect = aspect;
     camera.near = 0.3; camera.far = 9000;
+    camera.layers.enable(FX);
     camera.position.copy(pos);
     camera.lookAt(tgt);
+    this.aim = tgt; this.aimDist = pos.distanceTo(tgt);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
   }
@@ -308,10 +473,42 @@ export class Stage {
     const w = { snow: across(shot.snow, p, 0), wind: across(shot.wind, p, 0), vis: across(shot.visibility, p, null) };
     this.update(t);
     this.frameShot(camera, shot, at.local, aspect, t, w.wind);
+    this.shot = shot; this.camera = camera;
+    this.fitShadow();
     this.sky.position.copy(camera.position);
     this.weather(preset, w);
     this.updateSnow(camera, t, w, aspect);
     return at;
+  }
+
+  // Shadows are sharpest when the sun's shadow map only covers what's in view, so it follows the camera's aim.
+  fitShadow() {
+    const ext = Math.pow(1.25, Math.ceil(Math.log(THREE.MathUtils.clamp(this.aimDist * 1.4, 10, 320)) / Math.log(1.25))); // in steps, so it doesn't shimmer
+    const c = this.sun.shadow.camera, step = (2 * ext) / this.sun.shadow.mapSize.x;
+    if (c.right !== ext) { c.left = c.bottom = -ext; c.right = c.top = ext; c.updateProjectionMatrix(); }
+    const a = this.aim.clone().divideScalar(step).round().multiplyScalar(step);
+    this.sun.target.position.copy(a);
+    this.sun.position.copy(a).addScaledVector(this.sunDir, 900);
+    this.sun.shadow.normalBias = step * 1.5;
+    this.sun.target.updateMatrixWorld();
+  }
+
+  // The sky, as reflected in shiny things: made once per lighting and drawing surface.
+  envMap(p) {
+    const name = this.lightingName;
+    if (p.env.has(name)) return p.env.get(name);
+    const pr = PRESETS[name] || PRESETS['golden-hour'], es = new THREE.Scene();
+    const sky = this.skyMat.clone();
+    sky.uniforms.top.value = new THREE.Color(pr.sky); sky.uniforms.horizon.value = new THREE.Color(pr.horizon);
+    es.add(new THREE.Mesh(this.sky.geometry, sky));
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(4000, 24), new THREE.MeshBasicMaterial({ color: pr.hemiGround }));
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -20; es.add(ground);
+    if (pr.discR) { const d = new THREE.Mesh(this.disc.geometry, new THREE.MeshBasicMaterial({ color: new THREE.Color(pr.disc).multiplyScalar(6) })); d.position.copy(V(pr.sunDir).normalize().multiplyScalar(3000)); d.scale.setScalar(pr.discR * 2.5); es.add(d); }
+    const tex = p.pmrem.fromScene(es, 0.02, 1, 9000).texture;
+    es.traverse((o) => { if (o.material) o.material.dispose(); });
+    ground.geometry.dispose();
+    p.env.set(name, tex);
+    return tex;
   }
 
   // Snow thickens the air: fog closes in, colours wash toward storm white, the sun dims and hides.
@@ -363,10 +560,31 @@ export class Stage {
     g.tint.value.set('#eef1f4').multiplyScalar(dim);
   }
 
-  draw(renderer, camera) {
+  // fast: skip the finishing effects (used while the live preview plays, so it keeps up).
+  draw(renderer, camera, fast = false) {
     renderer.toneMappingExposure = this.exposure || 1;
     this.snow.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);
-    renderer.render(this.scene, camera);
+    const p = pipeFor(renderer, this.scene);
+    this.scene.environment = this.envMap(p);
+    this.scene.environmentIntensity = 0.55;
+    if (fast) { renderer.setRenderTarget(null); renderer.render(this.scene, camera); return; }
+    renderer.getDrawingBufferSize(SIZE);
+    if (SIZE.x !== p.w || SIZE.y !== p.h) { p.w = SIZE.x; p.h = SIZE.y; p.composer.setPixelRatio(1); p.composer.setSize(p.w, p.h); }
+    p.render.scene = p.ao.scene = p.dof.scene = this.scene;
+    p.render.camera = camera;
+    p.solids.copy(camera, false); p.solids.layers.set(0);
+    // Focus: a shot can name an object (or a distance in metres) to keep sharp; the rest blurs with distance from it.
+    const shot = this.shot, f = shot && shot.focus;
+    let dist = typeof f === 'number' ? f : null;
+    if (typeof f === 'string' && this.byId.has(f)) dist = this.byId.get(f).getWorldPosition(new THREE.Vector3()).distanceTo(camera.position);
+    p.dof.enabled = dist != null;
+    if (p.dof.enabled) {
+      const u = p.dof.uniforms, blur = shot.blur ?? 0.5, max = 0.003 + 0.012 * blur;
+      u.focus.value = dist; u.maxblur.value = max; u.aperture.value = max / Math.max(0.5, dist) * (shot.lens / 50);
+      u.nearClip.value = camera.near; u.farClip.value = camera.far;
+    }
+    p.bloom.strength = (this.data && this.data.bloom != null ? this.data.bloom : 0.4) * 1.1;
+    p.composer.render();
   }
 }
 

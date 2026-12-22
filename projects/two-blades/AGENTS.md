@@ -31,6 +31,7 @@ Units are metres. **Y is up.** Positions are `[x, y, z]`. Times are seconds.
 | `aspect` | Frame shape (width ÷ height) | 2.39 widescreen, 1.85, 1.78 (16:9), 1 (square), 0.5625 (vertical 9:16) |
 | `lighting` | Default lighting for every shot | `golden-hour`, `day`, `overcast`, `blue-hour`, `night` |
 | `wind_dir` | Which way the wind blows snow | `[x, 0, z]`, default `[0.3, 0, 1]` |
+| `bloom` | How much bright and glowing things spill light into the air | `0`–`1`, default `0.4` |
 
 ### Objects
 
@@ -38,16 +39,24 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 
 | Key | Applies to | Meaning |
 |---|---|---|
-| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `group` |
+| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `group`, `model` |
 | `position` | all | `[x, y, z]` of the centre (for a group: its origin) |
 | `rotation` | all | `[x, y, z]` in degrees |
 | `color` | all | hex like `"#2b211f"` (quote it) |
-| `glow` | all | `true` = lit from inside, unaffected by lighting (windows, lamps, screens) |
+| `glow` | all | `true` = lit from inside and glowing (windows, lamps, screens, blades, magic). A number sets the strength: `0.5` faint, `1` normal, `3` blinding |
+| `finish` | all but group | How the surface catches light: `matte` (default), `satin`, `glossy` (lacquer, wet paint, polished stone), `metal`, `chrome` (mirror-like), `glass` (see-through), `cloth` (soft fabric sheen), `skin` |
+| `texture` | all but group | Surface detail drawn by Shotline: `rock`, `concrete`, `wood`, `bark`, `fabric`, `metal` (brushed), `snow`, `grass`, `skin`. Combines with `color` and `finish` |
+| `roughness`, `metalness` | all but group | Optional fine-tuning, `0`–`1`, overriding the `finish` |
+| `round` | box | Rounds the edges and corners by this many metres (e.g. `0.05`), so boxes look made rather than cut |
 | `size` | box | `[width, height, depth]` |
 | `radius` | sphere, cylinder, cone | radius |
-| `height` | cylinder, cone | height |
+| `height` | cylinder, cone, capsule | height (a capsule's is end to end) |
+| `radius` (capsule) | capsule | a pill shape: good for limbs, bodies and fingers |
 | `top` | cylinder | radius at the top (smaller than `radius` makes a flat-topped cone, like a mountain) |
 | `children` | group | list of objects positioned relative to the group |
+| `file` | model | a `.glb` or `.gltf` file inside this project folder, e.g. `models/knight.glb`. `position` is the point under its feet |
+| `height` | model | scales the model to this height in metres (e.g. `1.8` for a person). Or use `scale` (a number or `[x, y, z]`) |
+| `clip` | model | the name (or number, from `0`) of an animation inside the file to play, e.g. `Walk`. It runs with film time; inside a walking group, one loop of it is two steps |
 | `animate` | all | `{ to: [x, y, z], start: 0, end: 10 }` moves the object from `position` to `to` between those film times |
 | `animate.path` | all | a list of points `{ t: 12, at: [x, y, z], rotation: [x, y, z] }`: the object passes through each `at` at film time `t` (steady speed between points) and turns to each `rotation` (eased). A point may have just `at` or just `rotation`. |
 | `walk` | a group with `animate` | Metres covered in two steps (about `1.2`). Limbs inside the group that have `swing` move in time with the distance walked, and stop when the group stops. |
@@ -56,6 +65,17 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 
 Build anything from these: a car is a group of boxes plus cylinder wheels (`rotation: [90, 0, 0]`),
 a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinder body, sphere head).
+
+### Making it look good
+
+- Give surfaces a `finish` and a `texture`: a wooden barrel `texture: wood, finish: satin`, a sword `finish: chrome`,
+  armour `finish: glossy`, clothes `finish: cloth, texture: fabric`, faces and hands `finish: skin`, the ground `texture: grass` or `concrete`.
+- Round box edges a little (`round: 0.02` on small props, `0.1` on buildings).
+- Use `glow` for anything that gives off light: it blooms softly into the air around it.
+- Real 3D models look far better than shapes for characters. If a `.glb` file is in the project's `models/` folder,
+  use it with `shape: model`. If the person wants one, suggest free model sites (for example Quaternius, Kenney,
+  Poly Pizza, or Sketchfab's downloadable models) and ask them to save it into `models/`. Don't download files yourself.
+  A file Shotline can't find shows as a pink stand-in, with a note under the preview.
 
 ### Shots
 
@@ -75,6 +95,8 @@ A list under `shots:`, played in order. Film time runs through them back to back
 | `snow` | Optional: how hard it snows, `0`–`1`. A number, or `[from, to]` to change across the shot |
 | `wind` | Optional: wind strength, `0`–`1`. Blows the snow sideways and shakes the camera. Number or `[from, to]` |
 | `visibility` | Optional: how far you can see, in metres (fog). `5` is a whiteout, `3000` is crystal clear. Number or `[from, to]` |
+| `focus` | Optional: an object `id` (or a distance in metres) to keep sharp. Nearer and further things blur, like a real lens. Best on close shots with 50mm+ lenses |
+| `blur` | Optional, with `focus`: how much the rest blurs, `0`–`1`, default `0.5` |
 
 Moves ease in and out automatically. What each one does:
 

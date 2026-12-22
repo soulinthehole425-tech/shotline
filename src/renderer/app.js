@@ -44,8 +44,8 @@ const shotInfoOn = () => state.settings.shotInfo !== false;
 
 // ---------- 3D preview ----------
 const canvas = $('view');
-const renderer = setupRenderer(new THREE.WebGLRenderer({ canvas, antialias: true }));
-renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+const renderer = setupRenderer(new THREE.WebGLRenderer({ canvas, antialias: true }), true);
+renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1)); // sharper costs speed: 1.75 drops playback to about 28 fps
 const stage = new Stage();
 const camera = new THREE.PerspectiveCamera(40, 2.39, 0.3, 9000);
 
@@ -68,10 +68,14 @@ function layoutViewport() {
 }
 new ResizeObserver(layoutViewport).observe($('viewportWrap'));
 
+// While playing, frames are drawn quickly; a paused frame gets the full finish, once (no need to redraw a still picture).
+let shown = '';
 function drawFrame() {
   if (!state.scene) return;
   const at = stage.pose(camera, state.t, aspect());
-  stage.draw(renderer, camera);
+  const key = `${state.t}|${stage.version}|${canvas.width}x${canvas.height}`;
+  if (state.playing) { stage.draw(renderer, camera, true); shown = ''; }
+  else if (key !== shown) { stage.draw(renderer, camera); shown = key; }
   return at;
 }
 
@@ -171,6 +175,9 @@ async function makeThumbs() {
   if (!state.scene) return;
   // Never draw thumbnails while an export is reading frames back from the graphics card: it can corrupt them.
   if (state.exp.active || new URLSearchParams(location.search).has('render')) { if (state.exp.active) scheduleThumbs(); return; }
+  const built = state.scene;
+  await stage.ready; // models still loading would be missing from the pictures
+  if (state.scene !== built) return;
   const w = 320, h = Math.round(320 / aspect());
   if (!thumbRenderer) { thumbRenderer = setupRenderer(new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })); thumbRenderer.setPixelRatio(1); thumbRenderer.shadowMap.enabled = false; }
   thumbRenderer.setSize(w, h, false);
@@ -617,6 +624,7 @@ async function startExport(widthOverride, maxSeconds, infoOverride) {
   er.setPixelRatio(1); er.setSize(width, height, false);
   const gl = er.getContext(), buf = new Uint8Array(width * height * 4), cam = new THREE.PerspectiveCamera();
   const es = new Stage(); es.build(sc);
+  await es.ready;
   const oc = info ? Object.assign(document.createElement('canvas'), { width, height }) : null;
   const octx = oc && oc.getContext('2d', { willReadFrequently: true });
   let error = null;
@@ -715,6 +723,7 @@ async function makeStoryboard() {
   const pics = [], starts = [];
   let res;
   try {
+    await es.ready;
     let t0 = 0;
     for (const s of sc.shots) {
       starts.push(t0);
@@ -780,6 +789,8 @@ function receive(d) {
   if (d.scene) {
     state.scene = d.scene;
     stage.build(d.scene);
+    const built = stage.gen; // a model that can't be read says so under the preview
+    stage.ready.then(() => { if (stage.gen === built && stage.problems.length) { state.warnings = state.warnings.concat(stage.problems); renderNotices(); } });
     state.sel = Math.min(state.sel, d.scene.shots.length - 1);
     state.t = Math.min(state.t, totalLength() - 0.001);
     if (d.fresh && !state.playing) { const at = stage.shotAt(state.t); state.sel = at.index; }
@@ -848,6 +859,12 @@ async function smoke() {
   }
   try {
     step('scene loaded', !!state.scene, !!state.scene);
+    // A model file from the project folder loads, stands at its height and plays its animation with film time.
+    await stage.ready;
+    const lantern = stage.byId.get('lantern'), inner = lantern && lantern.children[0];
+    const turn = (t) => { stage.update(t); return inner ? inner.getObjectByName('spinner').quaternion.y : null; };
+    const size = inner ? new THREE.Box3().setFromObject(inner).getSize(new THREE.Vector3()).y : 0, q0 = turn(0), q1 = turn(1);
+    step('model loads and animates', { problems: stage.problems, height: Math.round(size * 100) / 100, q0, q1 }, !stage.problems.length && Math.abs(size - 1.2) < 0.02 && Math.abs(q1 - q0) > 0.5);
     await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
     state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);
     step('ui light', await api.call('smoke:capture', 'ui-light'));

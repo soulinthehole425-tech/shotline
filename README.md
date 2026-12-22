@@ -41,6 +41,13 @@ back into `scene.yaml`, keeping your comments.
 - One shared `Renders` folder (next to the app, e.g. `A:\Shotline\Renders`) for every film's videos and
   storyboards, named after the film (`the-climb_v3.mp4`). The Renders tab lists all of them, newest first.
 - A Renders tab that plays each new video and shows each storyboard as soon as it's saved.
+- A finished look: surface finishes (matte, satin, glossy, metal, chrome, glass, cloth, skin), surface
+  textures drawn by Shotline (rock, concrete, wood, bark, fabric, brushed metal, snow, grass, skin), rounded
+  box edges, reflections of the sky, soft shadows that follow the camera's subject, contact shadows (ambient
+  occlusion), glow that blooms, and lens focus with background blur. Playback draws quickly; a paused frame,
+  exports, thumbnails and storyboards get every effect.
+- 3D models: `.glb`/`.gltf` files in a project's `models/` folder (`shape: model`), scaled to a height,
+  with their own animations played in time with the film (or with the steps of a walking group).
 
 From a terminal, without opening the window:
 
@@ -54,7 +61,7 @@ The first renders the MP4 with shot info, the second without it, and the third m
 - Light, Dark and Auto themes. Auto follows sunset and sunrise for your location
   (pin button; it estimates from your time zone until you set one).
 
-Not yet: Kling enhancement, audio tracks, model import, installers.
+Not yet: Kling enhancement, audio tracks.
 
 ## Self-test
 

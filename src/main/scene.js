@@ -4,7 +4,10 @@ const YAML = require('yaml');
 const LIGHTING = ['golden-hour', 'day', 'overcast', 'blue-hour', 'night'];
 const MOVES = ['static', 'push-in', 'pull-out', 'crane-up', 'crane-down', 'orbit-left', 'orbit-right',
   'pan-left', 'pan-right', 'truck-left', 'truck-right'];
-const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'group'];
+const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'group', 'model'];
+const FINISHES = ['matte', 'satin', 'glossy', 'metal', 'chrome', 'glass', 'cloth', 'skin'];
+const TEXTURES = ['rock', 'concrete', 'wood', 'bark', 'fabric', 'metal', 'snow', 'grass', 'skin'];
+const unit = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
 
 const isVec3 = (v) => Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -38,6 +41,7 @@ function parseScene(text) {
     aspect: num(raw.aspect, 2.39),
     lighting: LIGHTING.includes(raw.lighting) ? raw.lighting : 'golden-hour',
     windDir: isVec3(raw.wind_dir) ? raw.wind_dir : [0.3, 0, 1],
+    bloom: unit(raw.bloom) ?? 0.4,
     objects: [],
     shots: []
   };
@@ -58,10 +62,25 @@ function parseScene(text) {
       position: isVec3(o.position) ? o.position : [0, 0, 0],
       rotation: isVec3(o.rotation) ? o.rotation : [0, 0, 0],
       color: typeof o.color === 'string' ? o.color : '#888888',
-      glow: !!o.glow
+      glow: o.glow === true ? 1 : typeof o.glow === 'number' && o.glow > 0 ? Math.min(10, o.glow) : 0
     };
+    // How the surface looks.
+    if (o.finish != null) { if (FINISHES.includes(o.finish)) out.finish = o.finish; else warnings.push(`${where} (${id}): unknown finish "${o.finish}". Use ${FINISHES.join(', ')}.`); }
+    if (o.texture != null) { if (TEXTURES.includes(o.texture)) out.texture = o.texture; else warnings.push(`${where} (${id}): unknown texture "${o.texture}". Use ${TEXTURES.join(', ')}.`); }
+    for (const k of ['roughness', 'metalness']) if (o[k] != null) { if (unit(o[k]) != null) out[k] = unit(o[k]); else warnings.push(`${where} (${id}): ${k} must be a number from 0 to 1.`); }
     if (o.position && !isVec3(o.position)) warnings.push(`${where} (${id}): position must be [x, y, z].`);
-    if (shape === 'box') out.size = isVec3(o.size) ? o.size : [1, 1, 1];
+    if (shape === 'box') { out.size = isVec3(o.size) ? o.size : [1, 1, 1]; if (o.round != null) out.round = Math.max(0, num(o.round, 0)); }
+    if (shape === 'capsule') { out.radius = num(o.radius, 0.3); out.height = Math.max(out.radius * 2, num(o.height, 1.8)); }
+    if (shape === 'model') {
+      // A 3D model file (.glb or .gltf) inside the project folder, e.g. models/knight.glb.
+      const f = typeof o.file === 'string' ? o.file.replace(/\\/g, '/') : '';
+      if (!/\.(glb|gltf)$/i.test(f) || f.startsWith('/') || /^[a-z]:/i.test(f) || f.split('/').includes('..')) warnings.push(`${where} (${id}): file must be a .glb or .gltf inside the project folder, like models/knight.glb.`);
+      else out.file = f;
+      if (o.height != null) out.height = Math.max(0.01, num(o.height, 1.8));
+      if (o.scale != null) out.scale = isVec3(o.scale) ? o.scale : Math.max(0.0001, num(o.scale, 1));
+      if (typeof o.clip === 'string' || (typeof o.clip === 'number' && o.clip >= 0)) out.clip = o.clip;
+      if (o.clip_speed != null) out.clip_speed = num(o.clip_speed, 1);
+    }
     if (shape === 'sphere') out.radius = num(o.radius, 1);
     if (shape === 'cylinder' || shape === 'cone') { out.radius = num(o.radius, 1); out.height = num(o.height, 2); }
     if (shape === 'cylinder') out.top = num(o.top, out.radius);
@@ -112,8 +131,12 @@ function parseScene(text) {
       follow: typeof s.follow === 'string' ? s.follow : null,
       snow: ramp(s.snow, 0, 1),
       wind: ramp(s.wind, 0, 1),
-      visibility: ramp(s.visibility, 1, 100000)
+      visibility: ramp(s.visibility, 1, 100000),
+      focus: typeof s.focus === 'string' || (typeof s.focus === 'number' && s.focus > 0) ? s.focus : null,
+      blur: unit(s.blur)
     };
+    if (s.focus != null && shot.focus == null) warnings.push(`${where}: focus must be an object id or a distance in metres.`);
+    if (typeof shot.focus === 'string' && !ids.has(shot.focus)) warnings.push(`${where}: focus "${shot.focus}" doesn't match any object id.`);
     for (const k of ['snow', 'wind', 'visibility']) if (s[k] != null && !shot[k]) warnings.push(`${where}: ${k} must be a number or [from, to].`);
     if (!shot.camera) { errors.push(`${where}: camera must be [x, y, z].`); shot.camera = [0, 10, 50]; }
     if (s.move && !MOVES.includes(s.move)) warnings.push(`${where}: unknown move "${s.move}". Use ${MOVES.join(', ')}.`);
@@ -158,6 +181,7 @@ function describeChanges(a, b) {
     if (x.amount !== y.amount) out.push(`${tag} · Move amount ${x.amount} → ${y.amount}`);
     if (x.lighting !== y.lighting) out.push(`${tag} · Lighting ${fmt(x.lighting)} → ${fmt(y.lighting)}`);
     if (x.follow !== y.follow) out.push(`${tag} · Follows ${fmt(x.follow)} → ${fmt(y.follow)}`);
+    if (x.focus !== y.focus || x.blur !== y.blur) out.push(`${tag} · Focus ${fmt(x.focus)} → ${fmt(y.focus)}${y.blur != null ? ` (blur ${y.blur})` : ''}`);
     for (const k of ['snow', 'wind', 'visibility']) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${k[0].toUpperCase() + k.slice(1)} ${fmt(x[k])} → ${fmt(y[k])}`);
     if (fmt(x.camera) !== fmt(y.camera)) out.push(`${tag} · Camera → ${fmt(y.camera)}`);
     if (fmt(x.target) !== fmt(y.target)) out.push(`${tag} · Aim → ${fmt(y.target)}`);
@@ -206,4 +230,4 @@ function deleteShot(text, index) {
   return tidy(doc);
 }
 
-module.exports = { tidy, parseScene, describeChanges, patchText, appendShot, deleteShot, LIGHTING, MOVES };
+module.exports = { FINISHES, TEXTURES, tidy, parseScene, describeChanges, patchText, appendShot, deleteShot, LIGHTING, MOVES };
