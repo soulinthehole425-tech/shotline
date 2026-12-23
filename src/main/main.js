@@ -398,7 +398,8 @@ ipcMain.handle('smoke:writePng', (_e, { name, dataUrl }) => {
 ipcMain.handle('smoke:fakeRender', () => {
   // Pretend another Shotline process just finished a render into this project.
   const name = `${filmSlug()}_v90.mp4`;
-  fs.copyFileSync(path.join(ROOT, 'smoke-output', 'smoke.mp4'), path.join(rendersDir(), name));
+  // A different shape from the film, so the test sees whether the preview follows the video.
+  require('child_process').execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-i', path.join(ROOT, 'smoke-output', 'smoke.mp4'), '-vf', 'crop=trunc(ih*16/9/2)*2:ih', path.join(rendersDir(), name)]);
   return name;
 });
 ipcMain.handle('smoke:touchScene', () => {

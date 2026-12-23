@@ -56,13 +56,16 @@ const aspect = () => (state.scene ? state.scene.aspect : 2.39);
 const tc = (sec) => { const s = Math.floor(sec + 1e-6), fps = state.scene ? state.scene.fps : 24; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.${String(Math.min(fps - 1, Math.floor((sec - s) * fps))).padStart(2, '0')}`; };
 const ago = (ms) => { if (!ms) return 'waiting'; const s = Math.round((Date.now() - ms) / 1000); if (s < 5) return 'just now'; if (s < 60) return `${s}s ago`; const m = Math.round(s / 60); if (m < 60) return `${m} min ago`; return `${Math.round(m / 60)} h ago`; };
 
+// The big preview takes the shape of what it shows: the open video, or else the film.
+const viewAspect = () => { const v = state.viewing && $('renderVideo'); return v && v.videoWidth ? v.videoWidth / v.videoHeight : aspect(); };
 function layoutViewport() {
   const wrap = $('viewportWrap'), cs = getComputedStyle(wrap);
   const aw = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const ah = wrap.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   if (aw <= 0 || ah <= 0) return;
-  let w = aw, h = w / aspect();
-  if (h > ah) { h = ah; w = h * aspect(); }
+  const shape = viewAspect();
+  let w = aw, h = w / shape;
+  if (h > ah) { h = ah; w = h * shape; }
   const vp = $('viewport');
   vp.style.width = `${Math.floor(w)}px`; vp.style.height = `${Math.floor(h)}px`;
   const k = Math.min(1, 1920 / w); // on a very large screen, draw at 1920 wide and stretch, so playback stays smooth
@@ -328,6 +331,8 @@ function showInViewport(name, autoplay = true) {
     if (state.viewing !== name || el.querySelector('.rv-error')) return;
     el.insertAdjacentHTML('beforeend', '<div class="rv-error" role="alert">This video can\'t be played here. It may still be saving: wait a moment and click it again, or use “Open in video player”.</div>');
   });
+  if (vid) vid.addEventListener('loadedmetadata', layoutViewport);
+  layoutViewport();
   $('viewChip').hidden = true;
   if (vid) for (const e of ['play', 'pause', 'ended']) vid.addEventListener(e, () => { if (state.viewing === name) renderTransport(); });
   state.boardOf = null;
@@ -344,6 +349,7 @@ function closeViewport() {
   state.viewing = null; state.video = null; state.boardOf = null;
   $('renderView').hidden = true; $('renderView').innerHTML = '';
   $('viewChip').hidden = false;
+  layoutViewport();
   renderTransport(); renderTimeline();
   if (state.tab === 'renders') renderSide();
 }
@@ -629,7 +635,7 @@ window.addEventListener('resize', () => { renderPopover(); if (state.video) upda
 // ---------- Export ----------
 let exportCancel = false;
 const nextPaint = () => new Promise((r) => requestAnimationFrame(() => r()));
-async function startExport(widthOverride, maxSeconds, infoOverride) {
+async function startExport(widthOverride, maxSeconds, infoOverride, loseAt = -1) { // loseAt: only for the self-test
   const sc = state.scene; if (!sc || state.exp.active) return null;
   const info = infoOverride ?? shotInfoOn();
   const width = widthOverride || (state.exp.res === '4K' ? 3840 : 1920);
@@ -644,12 +650,16 @@ async function startExport(widthOverride, maxSeconds, infoOverride) {
   const start = await api.call('export:start', { width, height, fps: sc.fps, film: sc.film, topDown: info,
     shots: maxSeconds ? null : sc.shots.map((s) => ({ name: s.name, length: s.length })) });
   if (!start.ok) { Object.assign(state.exp, { active: false, error: start.error, status: 'Failed' }); renderAll(); return start; }
-  const can = document.createElement('canvas');
-  const er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
-  er.setPixelRatio(1); er.setSize(width, height, false);
-  const gl = er.getContext(), buf = new Uint8Array(width * height * 4), cam = new THREE.PerspectiveCamera();
-  const es = new Stage(); es.build(sc);
-  await es.ready;
+  const buf = new Uint8Array(width * height * 4), cam = new THREE.PerspectiveCamera();
+  let can, er, gl, es, restarts = 0;
+  const setUp = async () => {
+    can = document.createElement('canvas');
+    er = setupRenderer(new THREE.WebGLRenderer({ canvas: can, antialias: true, preserveDrawingBuffer: true }));
+    er.setPixelRatio(1); er.setSize(width, height, false);
+    gl = er.getContext(); es = new Stage(); es.build(sc);
+    await es.ready;
+  };
+  await setUp();
   const oc = info ? Object.assign(document.createElement('canvas'), { width, height }) : null;
   const octx = oc && oc.getContext('2d', { willReadFrequently: true });
   let error = null;
@@ -664,6 +674,14 @@ async function startExport(widthOverride, maxSeconds, infoOverride) {
       const img = octx.getImageData(0, 0, width, height);
       frame = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
     } else gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    if (f === loseAt && !restarts) er.forceContextLoss();
+    // The graphics card can drop out mid-export. Without this check the last good frame would be saved over and over.
+    if (gl.isContextLost()) {
+      if (++restarts > 5) { error = 'The graphics card stopped responding. Close other heavy programs and export again.'; break; }
+      state.exp.status = 'Restarting the graphics…'; renderPopover();
+      try { es.build({ objects: [], shots: sc.shots }); er.dispose(); await new Promise((r) => setTimeout(r, 1000)); await setUp(); } catch { error = 'The graphics card stopped responding. Restart Shotline and export again.'; break; }
+      f--; continue;
+    }
     const w = await api.call('export:frame', frame);
     if (!w.ok) { error = w.error || 'FFmpeg stopped.'; break; }
     state.exp.frame = f + 1;
@@ -678,6 +696,7 @@ async function startExport(widthOverride, maxSeconds, infoOverride) {
   renderPopover();
   const res = await api.call('export:finish', { cancel: exportCancel || !!error });
   es.build({ objects: [], shots: sc.shots }); er.dispose(); er.forceContextLoss();
+  if (restarts) res.restarts = restarts;
   Object.assign(state.exp, { active: false, preview: null, file: res.file || null,
     status: res.ok ? `Saved ${res.file.split(/[\\/]/).pop()}` : exportCancel ? 'Cancelled' : 'Failed',
     error: res.ok || exportCancel ? null : (error || res.error || 'Export failed.') });
@@ -930,6 +949,8 @@ async function smoke() {
     state.pop = 'export'; renderAll(); await sleep(200);
     const res = await startExport(640, 2, true);
     step('mp4 export with shot info', res, !!(res && res.ok));
+    const lost = await startExport(320, 1, false, 10);
+    step('export survives a graphics restart', { ok: lost && lost.ok, restarts: lost && lost.restarts, frame: state.exp.frame, total: state.exp.total }, !!(lost && lost.ok && lost.restarts === 1 && state.exp.frame === state.exp.total));
     // A render finished outside the app should open in the Renders tab and play.
     state.pop = null; renderAll();
     const fakeName = await api.call('smoke:fakeRender');
@@ -937,6 +958,8 @@ async function smoke() {
     const vid = $('renderVideo');
     const loaded = shown && vid && await new Promise((r) => { if (vid.readyState >= 1) return r(true); vid.onloadedmetadata = () => r(true); vid.onerror = () => r(false); setTimeout(() => r(false), 5000); });
     step('new render shown in Renders tab', { shown, loaded, size: vid ? `${vid.videoWidth}x${vid.videoHeight}` : null }, !!(shown && loaded && vid.videoWidth > 0));
+    const vb = $('viewport').getBoundingClientRect();
+    step('preview takes the shape of the video', { box: vb.width / vb.height, video: vid.videoWidth / vid.videoHeight }, Math.abs(vb.width / vb.height - vid.videoWidth / vid.videoHeight) < 0.03);
     if (vid) { vid.currentTime = 1; await sleep(600); }
     step('jump within a video', vid && vid.currentTime, !!vid && Math.abs(vid.currentTime - 1) < 0.3);
     // What's on top in the middle of the big preview?

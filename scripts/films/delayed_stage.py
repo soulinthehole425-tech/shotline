@@ -1,5 +1,5 @@
 # Checkpoint, effects, cameras and output for "Delayed". Run through delayed.py.
-SET = []; A = SET.append; random.seed(21)
+SET = []; A = SET.append; random.seed(21); RAW[0] = True   # times below are the first cut's; everything after 15.2 is moved 15 s later in one go
 A(sh('cylinder', (0, -.5, 0), '#3a352e', id='ground', radius=60, height=1, finish='satin', texture='concrete'))
 for i in range(26):
     x, z = random.uniform(-9, 9), random.uniform(-8, 5)
@@ -35,9 +35,7 @@ def fern(i, x, y, z, n, L_, an=None):
         a = math.radians(q * 360 / n + 13*i); c, s_ = math.cos(a), math.sin(a); w = .045
         kids.append(sh('mesh', (0, 0, 0), '#21402a', points=[[0,0,0],[c*L_*.4 - s_*w, L_*.5, s_*L_*.4 + c*w],[c*L_*.4 + s_*w, L_*.5, s_*L_*.4 - c*w],[c*L_, L_*.35, s_*L_]], faces=[[0,1,2],[1,3,2],[2,1,0],[2,3,1]]))
     A(grp(f'fern-{i}', (x, y, z), kids))
-for i, (x, z) in enumerate(((-2.6, 2.6), (3.6, 2.9), (4.4, -5), (-1.4, -5.3), (-5.5, 2.2), (2.6, -5.2))): fern(i, x, 0, z, 9, .55)
-# the dead console with the drive
-A(grp('console', (.45, 0, -4), [sh('box', (0, .5, 0), '#33363a', size=[.42, 1, .8], round=.03, finish='satin', texture='metal'), sh('box', (.05, 1.1, 0), '#3d4146', size=[.36, .24, .84], round=.03, rotation=[0, 0, -18], finish='satin'), sh('box', (.12, 1.24, -.2), '#0b0d10', size=[.02, .16, .3], rotation=[0, 0, 22], finish='glossy'), sh('box', (.2, 1.09, .02), '#0a0a0c', size=[.06, .06, .11], round=.01)]))
+for i, (x, z) in enumerate(((-8.2, 3.6), (4.9, 2.6), (4.4, -5), (-1.4, -5.3), (-8.9, 1.9), (2.9, -5.4))): fern(i, x, 0, z, 9, .55)
 A(sh('box', (.69, 1.1, -4), '#c9ccd2', id='drive-slot', size=[.085, .05, .06], round=.005, finish='metal', animate=on((0, 1), (3.24, 1), (3.27, 0))))
 A(sh('box', (1.62, .035, .06), '#c9ccd2', id='drive-left', size=[.12, .03, .07], round=.005, finish='metal', animate=on((0, 0), (41.78, 0), (41.81, 1)))); A(sh('box', (1.62, .0515, .06), '#efe9d8', id='drive-label', size=[.075, .002, .045], animate=on((0, 0), (41.78, 0), (41.81, 1))))
 # floodlights, dead until Menace wakes them (BIG 1)
@@ -99,39 +97,59 @@ A(grp('mem-hand', (MX + 20, 1, 0), hand('memh', 'l', '#b98d74', 4, 'open', 'skin
 A(grp('mem-face', (MX + 40, 1.6, 0), [sh('lathe', (0, -.135, 0), '#57606a', profile=[[0, 0], [.045, .004], [.066, .04], [.08, .1], [.083, .16], [.075, .21], [0, .262]], scale=[.94, 1, 1.1]), sh('lathe', (0, -.62, 0), '#3d464f', profile=[[0, 0], [.3, .02], [.26, .34], [.09, .42], [.06, .52], [0, .52]], scale=[1, 1, .5]), sh('sphere', (0, .05, -.01), '#2c333a', radius=.093)]))
 A(sh('box', (MX + 40, 1.6, -1.4), '#f3f8fa', id='mem-back', size=[6, 4, .1], glow=.6))
 def white(id, at, r, t0, t1): A(sh('sphere', at, '#ffffff', id=id, radius=r, glow=4, animate=on((0, 0), (t0, 0), (t1, 1), (t1 + .04, 1), (t1 + .06, 0))))
+def late(o):
+    for q in (o.get('animate') or {}).get('path', []): q['t'] = sft(q['t'])
+    for c in o.get('children', []): late(c)
+for o in SET: late(o)
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'delayed_yard.py'), encoding='utf-8').read())
 # ================= CAMERAS =================
 SH = []
-def shot(name, L_, lens, cam, tgt, **k): SH.append(dict(name=name, length=L_, lens=lens, camera=cam, target=tgt, **k))
-hd = lambda who, t, dx=0, dy=0, dz=0: [round(c, 3) for c in add(POS[(who, round(t*12))], [dx, dy, dz])]
-mid = lambda t, dx=0, dy=0, dz=0: [round(c, 3) for c in add(lerp(POS[('menace', round(t*12))], POS[('mara', round(t*12))], .5), [dx, dy, dz])]
-shot('Boots, then the drive', 4, 35, [3.4, .2, -2.0], [2.75, .45, -4], camera_to=[.25, 1.42, -2.55], target_to=[.92, 1.16, -4], lens_to=45, focus='mara', blur=.2)
+WIDE = 1.78 / 2.39
+def shot(name, L_, lens, cam, tgt, **k):
+    if 'lens_to' in k: k['lens_to'] = round(k['lens_to'] * WIDE, 1)
+    if 'split' in k: k['split'] = {**k['split'], 'lens': round(k['split']['lens'] * WIDE, 1)}
+    SH.append(dict(name=name, length=L_, lens=round(lens * WIDE, 1), camera=cam, target=tgt, **k))
+hd = lambda who, t, dx=0, dy=0, dz=0: [round(c, 3) for c in add(POS[(who, round(sft(t)*12))], [dx, dy, dz])]
+mid = lambda t, dx=0, dy=0, dz=0: [round(c, 3) for c in add(lerp(POS[('menace', round(sft(t)*12))], POS[('mara', round(sft(t)*12))], .5), [dx, dy, dz])]
+shot('Boots in the rain', 1.6, 30, [4.5, .28, -1.5], [2.5, .85, -4], camera_to=[3.9, .34, -1.7], target_to=[1.7, 1.0, -4], glide='steady', focus='mara', blur=.15)
+shot('The drive', 2.4, 44, [1.75, 1.62, -1.75], [.82, 1.2, -4], camera_to=[1.5, 1.55, -2.15], target_to=[.86, 1.27, -4], lens_to=47, focus='mara', blur=.12, rain=0, wind=0)
 shot('You are not hidden', 3, 75, hd('mara', 4, 2.2, -.12, .55), hd('mara', 4, 0, -.05, -.04), camera_to=hd('mara', 7, 1.5, -.02, .34), target_to=hd('mara', 7, 0, -.01, -.03), focus='mara-head', blur=.45)
 shot('Why are you here', 3, 50, [3.1, 1.74, -.74], [-2.5, 1.32, .05], camera_to=[2.9, 1.72, -.66], target_to=[-2.5, 1.35, .05], focus='menace-head', blur=.3)
 shot('The stare', 2, 85, hd('mara', 10, -.98, -.01, .16), hd('mara', 10, 0, .012, 0), camera_to=hd('mara', 11.9, -.86, -.01, .13), target_to=hd('mara', 11.9, 0, .012, 0),
      split=dict(camera=hd('menace', 10, .98, -.01, .16), target=hd('menace', 10, 0, .012, 0), lens=85, camera_to=hd('menace', 11.9, .86, -.01, .13), target_to=hd('menace', 11.9, 0, .012, 0)))
 shot('She strikes first', 1.55, 52, [.7, 1.38, 4.3], [.42, 1.14, 0], camera_to=[.1, 1.36, 3.8], target_to=[-.08, 1.18, 0], glide='steady', shake=.12)
 shot('He is reading her', 1.45, 55, [1.25, 1.75, 1.35], [-.6, 1.4, .02], camera_to=[1.35, 1.72, 1.2], target_to=[-1.1, 1.42, .02], glide='steady', shake=.15, focus='menace-head', blur=.2)
+shot('He hits back', 1.3, 46, [.45, 1.3, 3.9], [.12, 1.16, 0], camera_to=[.2, 1.28, 3.5], target_to=[.1, 1.18, 0], glide='steady', shake=.12)
+shot('Blow for blow', 1.75, 46, [-1.35, 1.72, 2.5], [.25, 1.3, 0], camera_to=[-1.1, 1.6, 3.0], target_to=[.3, 1.3, .02], glide='steady', shake=.18)
+shot('The charged kick', 2.05, 34, [.9, .42, 4.0], [.55, .95, 0], camera_to=[-1.0, .5, 4.3], target_to=[-1.6, .9, 0], shake=[.05, .15])
+shot('He tears the light down', 1.4, 30, [-1.1, .4, 2.9], [-2.7, 1.25, .3], camera_to=[-1.3, .5, 3.3], target_to=[-2.6, 1.3, .3], glide='steady', shake=.1)
+shot('Under the swing', 1.35, 30, [-1.4, .5, 4.7], [-1.3, .85, .4], camera_to=[-3.2, .45, 4.6], target_to=[-3.3, .75, .5], glide='steady', shake=.12)
+shot('Over his head', 1.75, 26, [-3.4, .45, 6.0], [-4.4, 1.55, .9], camera_to=[-2.7, .5, 6.0], target_to=[-3.4, 1.85, .6], glide='steady')
+shot('Driven back', 1.55, 38, [-2.2, 1.35, 4.5], [-3.0, 1.15, .5], camera_to=[.4, 1.4, 4.1], target_to=[-.1, 1.25, .1], glide='steady', shake=.15)
+shot('Through the window', 1.2, 26, [3.0, .95, 1.5], [.5, 1.35, -1.0], camera_to=[2.6, 1.1, .8], target_to=[.95, 1.3, -2.8], glide='steady', shake=[.1, .45])
+shot('She comes back out', 1.3, 26, [2.6, .5, 1.5], [.9, 1.15, -2.8], camera_to=[2.3, .6, 2.6], target_to=[.35, 1.15, -.7], shake=[0, .15])
+shot('Metal and lightning', 1.35, 40, [.35, 1.05, 3.7], [.02, 1.32, 0], camera_to=[-.15, 1.15, 3.3], target_to=[.0, 1.3, 0], glide='steady', shake=[.45, .1], rain=0, wind=0)
 shot('He wakes the lights', 1.0, 24, [.2, .32, 1.9], [-1.35, 1.6, -.4], camera_to=[.1, .28, 1.7], target_to=[-1.35, 1.75, -.5], glide='steady')
 shot('One bolt through the line', 2.1, 24, [.5, .5, 4.4], [.1, 2.1, -1.5], camera_to=[.35, .42, 4.8], target_to=[.1, 2.2, -1.5], glide='steady', shake=[.05, .3])
 shot('The sweep', 1.85, 32, [.6, .3, 3.3], [.55, .82, 0], camera_to=[.85, .24, 3.0], target_to=[.8, .6, 0], glide='steady', shake=[.05, .25])
 shot('He springs', 1.75, 23, [2.75, .14, 2.5], [.3, 1.25, -.05], camera_to=[2.6, .12, 2.3], target_to=[.4, 2.45, -.05], shake=.05)
-shot('The falling fist', .75, 24, [1.3, 6.6, 1.0], [.9, .6, -.05], camera_to=[1.3, 5.6, 1.3], target_to=[1.2, 0, .45], glide='steady', shake=[0, .5], roll=[0, 5])
+shot('The falling fist', .75, 31, [1.15, 6.6, .9], [.85, .6, -.3], camera_to=[1.2, 5.6, 1.1], target_to=[1.1, 0, .2], glide='steady', shake=[0, .5], roll=[0, 5])
 shot('She gets up slower', 2.0, 38, [1.4, .5, 4.9], [1.15, .62, .75], camera_to=[1.55, 1.1, 4.1], target_to=[1.4, 1.02, 1.0], focus='mara', blur=.15)
-shot('The trap closes', 2.55, 62, [1.05, 1.42, 3.1], [1.62, 1.36, 1.12], camera_to=[1.15, 1.36, 2.75], target_to=[1.72, 1.3, 1.15], focus='menace-wrist-r', blur=.25)
-shot('Dark', 3, 75, [1.2, 1.4, 3.7], mid(28, .12, -.06), camera_to=[1.05, 1.3, 2.75], target_to=hd('mara', 30, -.12, -.02), focus='mara-head', blur=.25)
-shot('She wanted him connected', 3, 70, [1.2, 1.3, 3.0], [1.62, 1.14, 1.18], camera_to=[.95, 1.52, 2.7], target_to=hd('mara', 33, -.17, -.13), focus='mara', blur=.15)
+shot('The trap closes', 2.55, 52, [1.05, 1.42, 3.1], [1.56, 1.4, 1.12], camera_to=[1.15, 1.36, 2.75], target_to=[1.62, 1.38, 1.15], focus='menace-wrist-r', blur=.25)
+shot('Dark', 3, 64, [1.2, 1.4, 3.7], mid(28, .12, -.06), camera_to=[1.05, 1.3, 2.75], target_to=hd('mara', 30, -.12, -.02), focus='mara-head', blur=.25)
+shot('She wanted him connected', 3, 58, [1.2, 1.3, 3.0], [1.6, 1.3, 1.18], camera_to=[.95, 1.52, 2.7], target_to=hd('mara', 33, -.17, -.13), focus='mara', blur=.15)
 shot('Everything she has', 1.4, 45, [1.5, 1.4, 3.5], mid(33, 0, -.18), camera_to=[2.0, 1.62, 2.5], target_to=hd('menace', 34, .12, -.04), shake=[.2, .6], lens_to=55)
 shot('Memory: a light', .7, 28, [MX + .3, 1.1, .4], [MX, 3, 0], camera_to=[MX - .1, 1.35, .2], target_to=[MX, 3, 0], glide='steady', shake=.2, roll=[-6, 4], visibility=60)
 shot('Memory: a hand', .7, 60, [MX + 20.1, .95, 1.9], [MX + 20, .95, 0], camera_to=[MX + 20.05, .95, 1.6], target_to=[MX + 20, .93, 0], glide='steady', shake=.2, visibility=60)
 shot('Memory: a face', .8, 85, [MX + 40.1, 1.6, 2.3], [MX + 40, 1.58, 0], camera_to=[MX + 40.05, 1.6, 2.0], target_to=[MX + 40, 1.58, 0], focus=.8, blur=1, glide='steady', shake=.15, visibility=60)
 shot("I just don't remember me", 4.4, 40, [1.15, .5, 4.4], [1.1, .8, 0], camera_to=[.95, .8, 3.7], target_to=[1.12, .85, 0], shake=[.35, 0], roll=[3, 0])
-shot('She leaves the drive', 4, 32, [-1.25, 1.42, .95], [1.9, .55, 0], camera_to=[-1.0, 1.3, .75], target_to=[2.5, .85, 0], focus='drive-left', blur=.25)
-tot = sum(s['length'] for s in SH); assert abs(tot - 45) < 1e-6, tot
+shot('She leaves the drive', 4, 32, [-1.25, 1.42, .95], [1.9, .55, 0], camera_to=[-1.0, 1.3, .75], target_to=[2.5, .98, 0], focus='drive-left', blur=.25)
+tot = sum(s['length'] for s in SH); assert abs(tot - 60) < 1e-6, tot
 for s in SH: s.setdefault('rain', .7); s.setdefault('wind', .1); s.setdefault('visibility', 55)
 for s in SH:
     if s['name'].startswith('Memory'): s['rain'] = 0; s['wind'] = 0
-L = ['# DELAYED - Menace vs Mara. 45 seconds, night rain, a dead Nulls checkpoint.', '# Built only from Shotline shapes. Story and reasons for every beat: Prompts/Menace-vs-Mara-Story.md',
-     '# Poses worked out by scripts/films/delayed.py so grabs and hits line up. Cameras are under shots: at the bottom.', 'film: Delayed', f'fps: {FPS}', 'aspect: 1.78', 'lighting: night', 'wind_dir: [0.4, 0, 0.6]', 'bloom: 0.35', 'fill: 9', '', 'objects:']
+L = ['# DELAYED - Menace vs Mara. 60 seconds, night rain, a dead Nulls checkpoint.', '# Built only from Shotline shapes. Story and reasons for every beat: Prompts/Menace-vs-Mara-Story.md',
+     '# Poses worked out by scripts/films/delayed.py so grabs and hits line up. Cameras are under shots: at the bottom.', 'film: Delayed', f'fps: {FPS}', 'aspect: 2.39', 'lighting: night', 'wind_dir: [0.4, 0, 0.6]', 'bloom: 0.35', 'fill: 9', '', 'objects:']
 # soft moonlight from high up so faces and bodies read
 A(sh('sphere', (-3, 9, 12), '#b9cfdd', id='moon-front', radius=.01, light=640, reach=45)); A(sh('sphere', (7, 8, 6), '#9fb9cc', id='moon-side', radius=.01, light=130, reach=40)); A(sh('sphere', (3.3, 9.5, -7.4), '#9cc4e6', id='moon-back', radius=.01, light=330, reach=40))
 for x in SET + OBJ: emit(x, 2, L)

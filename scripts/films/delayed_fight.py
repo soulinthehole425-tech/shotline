@@ -105,6 +105,7 @@ play('menace', 36.6, 45,
      (37.0, dict(x=-.2, h=.5, p=[0, 0, 0], sp=[34, 0, 0], LF=W_(-.75, .12, -.16), RF=W_(.12, .09, .16), LH=B_(.2, .1, .3), RH=W_(.3, .14, .3))), (37.6, dict(h=.47, sp=[42, 0, 0], look=W_(.4, 0, 0))),
      (38.6, dict(sp=[34, 0, 0], look=W_(.6, .3, 0))), (39.4, dict(sp=[24, 0, 0], look=W_(2.3, 1.0, 0))), (41, dict(sp=[22, 0, 0])), (41.8, dict(look=W_(1.62, .05, .05))), (42.6, dict(look=W_(2.8, 1.3, 0))), (43.6, dict(look=W_(2.4, .8, 0))),
      (44.0, dict(look=W_(1.62, .05, .05), sp=[30, 0, 0])), (45, dict(sp=[32, 0, 0])))
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'delayed_brawl.py'), encoding='utf-8').read())
 for who in SPEC:
     bake(who)
     for prop, ks in TR[f'{who}-head'].items():   # heads turn softly, never snap
@@ -126,10 +127,10 @@ def hand(id, side, col, fing, kind, fin):
 def hands(who, side, col, fing, opens, fin):
     def tog(first):  # open between the given times, fist otherwise
         ks = [(0, 0 if first else 1)]
-        for a, b in opens: ks += [(a, 0 if first else 1), (a + .1, 1 if first else 0), (b, 1 if first else 0), (b + .1, 0 if first else 1)]
-        return on(*ks)
+        for a, b in sorted([(sft(a), sft(b)) for a, b in opens] + NEWOPEN.get((who, side), [])): ks += [(a, 0 if first else 1), (a + .1, 1 if first else 0), (b, 1 if first else 0), (b + .1, 0 if first else 1)]
+        return _on(*ks)
     i = f'{who}-hand-{side}'
-    return [grp(i + '-fist', (0, 0, 0), hand(i + 'f', side, col, fing, 'fist', fin), animate=tog(False)), grp(i + '-open', (0, 0, 0), hand(i + 'o', side, col, fing, 'open', fin), animate=tog(True))] if opens else [grp(i, (0, 0, 0), hand(i, side, col, fing, 'fist', fin))]
+    return [grp(i + '-fist', (0, 0, 0), hand(i + 'f', side, col, fing, 'fist', fin), animate=tog(False)), grp(i + '-open', (0, 0, 0), hand(i + 'o', side, col, fing, 'open', fin), animate=tog(True))] if opens or (who, side) in NEWOPEN else [grp(i, (0, 0, 0), hand(i, side, col, fing, 'fist', fin))]
 OR, BL = '#ff7a1c', '#4aa8ff'
 def off(d): return on((0, 1), (27 + d, 1), (27.06 + d, 0))    # orange marks die when he takes her suit
 def mark(shape, pos, d=0, **k): return sh(shape, pos, OR, glow=k.pop('glow', 1.1), animate=off(d), **k)

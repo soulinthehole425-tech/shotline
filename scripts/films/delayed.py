@@ -73,6 +73,7 @@ def curve(ts, vs, i, t):  # vs: values at keys, flowing and never overshooting
     h = ts[i+1] - ts[i]; q = (t - ts[i]) / h; m0, m1 = slope(ts, vs, i), slope(ts, vs, i + 1)
     return (1+2*q)*(1-q)**2*vs[i] + q*(1-q)**2*h*m0 + q*q*(3-2*q)*vs[i+1] + q*q*(q-1)*h*m1
 POS = {}  # where each head is, for the cameras
+GRIP = {}  # where each hand is, for things they hold
 NUM = ('x','z','y','yaw','h','hz','p','sp','cape')
 def bake(who):
     sp = SPEC[who]
@@ -94,7 +95,8 @@ def bake(who):
             for side, sx in (('l', 1), ('r', -1)):
                 n = side.upper()
                 S = add(P, mv(Rt, mul([sx * sp['sh'], .49, 0], s))); T = aim(n + 'H')
-                M, a, _ = ik(S, T, sp['a']*s, sp['b']*s, mv(Rt, norm([sx*.55, -.8, -.5])), Rt, False)
+                M, a, Wf = ik(S, T, sp['a']*s, sp['b']*s, mv(Rt, norm([sx*.55, -.8, -.5])), Rt, False)
+                GRIP.setdefault((who, side), []).append((t, add(S, add(mv(mm(Rt, M), [0, -sp['a']*s, 0]), mv(Wf, [0, -(sp['b'] + .1)*s, 0])))))
                 put(f'arm-{side}', M); rec(f'{who}-fore-{side}', t, 'rotation', [a, 0, 0])
                 H = add(P, mv(Rp, mul([sx * sp['hip'], -.02, 0], s))); T = aim(n + 'F')
                 if i + 1 < len(ks) and ks[i][1][n+'F'][0] != 'b' and k['lift']:
@@ -102,7 +104,7 @@ def bake(who):
                     if step > .1: T[1] += min(.14, step * .2) * math.sin(math.pi * (t - T_[i]) / (T_[i+1] - T_[i]))
                 M, a, Wd = ik(H, T, sp['th']*s, sp['sn']*s, mv(Rp, norm([sx*.12, .15, 1])), Rp, True)
                 put(f'leg-{side}', M); rec(f'{who}-shin-{side}', t, 'rotation', [a, 0, 0])
-                put(f'foot-{side}', [[1,0,0],[0,1,0],[0,0,1]] if abs(k['p'][0]) > 45 else mm(tr(Wd), R0))
+                put(f'foot-{side}', [[1,0,0],[0,1,0],[0,0,1]] if abs((k['p'][0] + 180) % 360 - 180) > 45 else mm(tr(Wd), R0))
             y = p = 0
             HP = add(P, mv(Rt, mul([0, .72, 0], s)))
             L_ = [resolve(who, k, q[1]['look'] or ('b', 0, .72, 3)) for q in W]; d = mv(tr(Rt), norm(sub(curve(wt, L_, wi, t), HP)))
