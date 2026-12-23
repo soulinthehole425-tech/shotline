@@ -9,6 +9,9 @@ and every time you save that file the preview, timeline and change list update w
 Turn the person's plain-English requests ("slower push-in on the bridge", "make it night",
 "add a wide shot of the mast") into edits to **`scene.yaml`**.
 
+- **Never use Blender or any other 3D program or script** to build characters, sets or previews. Build everything
+  from Shotline's own shapes in `scene.yaml`: `lathe`, `tube` and `mesh` for people and creatures, with `finish` and
+  `texture`. If something can't be done that way, say so and ask; don't reach for another tool.
 - Edit `scene.yaml` only. Don't write code, don't create other files, and don't render anything:
   Shotline draws the preview and exports the MP4 itself (its **Export** button).
 - Make small, targeted edits and keep the person's comments and layout.
@@ -109,10 +112,10 @@ a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinde
   armour `finish: glossy`, clothes `finish: cloth, texture: fabric`, faces and hands `finish: skin`, the ground `texture: grass` or `concrete`.
 - Round box edges a little (`round: 0.02` on small props, `0.1` on buildings).
 - Use `glow` for anything that gives off light: it blooms softly into the air around it.
-- Real 3D models look far better than shapes for characters. If a `.glb` file is in the project's `models/` folder,
-  use it with `shape: model`. If the person wants one, suggest free model sites (for example Quaternius, Kenney,
-  Poly Pizza, or Sketchfab's downloadable models) and ask them to save it into `models/`. Don't download files yourself.
-  A file Shotline can't find shows as a pink stand-in, with a note under the preview.
+- Build characters from sculpted shapes: `lathe` bodies and heads, `tube` limbs and hair, `mesh` capes and blades.
+  Match the person's character sheet: skin tone, hair, outfit colours, and which arm or hand is different.
+- Use `shape: model` only for a `.glb` the person has put in `models/` and asked you to use. Don't make, suggest or
+  download models. A file Shotline can't find shows as a pink stand-in, with a note under the preview.
 
 ### Shots
 
