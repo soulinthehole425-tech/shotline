@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const calls = ['app:init', 'scene:patch', 'scene:addShot', 'scene:deleteShot','scene:undo', 'project:open', 'project:reveal', 'project:list', 'project:switch',
   'file:reveal', 'file:open', 'render:scenes', 'settings:set', 'export:start', 'export:frame', 'export:finish', 'storyboard:save',
+  'upscale:info', 'upscale:start', 'upscale:cancel', 'upscale:sample', 'upscale:get', 'upscale:folder', 'video:add',
   'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:fakeRender', 'smoke:clickFull', 'smoke:done'];
 
 contextBridge.exposeInMainWorld('shotline', {
@@ -11,5 +12,6 @@ contextBridge.exposeInMainWorld('shotline', {
     return ipcRenderer.invoke(name, payload);
   },
   onSceneUpdate: (fn) => ipcRenderer.on('scene:update', (_e, data) => fn(data)),
+  onUpscale: (fn) => ipcRenderer.on('upscale:update', (_e, data) => fn(data)),
   onExportsUpdate: (fn) => ipcRenderer.on('exports:update', (_e, data) => fn(data))
 });

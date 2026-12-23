@@ -1,5 +1,5 @@
 // Shotline main process: window, project folder, scene.yaml watching, saving, and MP4 export.
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme, powerSaveBlocker, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8,6 +8,7 @@ const os = require('os');
 const { Readable } = require('stream');
 const { parseScene, describeChanges, patchText, appendShot, deleteShot } = require('./scene');
 const { scenesOf, saveScenes } = require('./render-scenes');
+const upscale = require('./upscale');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
@@ -335,6 +336,7 @@ function dropJob() {
 function reloadPage() { dropJob(); win.webContents.reload(); }
 ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown, shots }) => {
   if (job) return { ok: false, error: 'An export is already running.' };
+  if (up) return { ok: false, error: 'A video is being made 1080p. Wait for it to finish, or cancel it, then export.' };
   const file = SMOKE ? path.join(ROOT, 'smoke-output', 'smoke.mp4') : nextExportPath(film);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // FFmpeg writes to a .part file that gets its real name when finished, so a half-made video never shows up as a render.
@@ -375,6 +377,87 @@ ipcMain.handle('export:finish', async (_e, { cancel } = {}) => {
   if (!ok) { try { fs.unlinkSync(j.part); } catch { /* nothing to tidy */ } }
   return { ok, file: j.file, frames: j.frames, error: ok ? null : (j.failed || j.log.split('\n').filter(Boolean).slice(-3).join(' ')), exports: listExports() };
 });
+
+// ---------- Make it 1080p ----------
+// Runs here, not in the page, so switching films doesn't stop it.
+let up = null; // { job, state } while a video is being sharpened
+let upLast = null; // how the last one ended
+const upTool = () => upscale.findTool([settings.upscalerDir, path.join(homeDir(), 'Tools', 'Real-ESRGAN')]);
+const onBattery = () => { try { return powerMonitor.isOnBatteryPower(); } catch { return false; } };
+const videoNamed = (name) => listExports().find((x) => x.name === name && x.kind === 'video');
+const upInfo = new Map();
+function nextBigPath(name, part) {
+  const base = `${name.replace(/\.mp4$/i, '').replace(/_v\d+$/, '')}-1080p${part ? '-part' : ''}`;
+  let n = 1;
+  while (fs.existsSync(path.join(rendersDir(), `${base}_v${n}.mp4`))) n++;
+  return path.join(rendersDir(), `${base}_v${n}.mp4`);
+}
+const upState = () => ({ running: up ? up.state : null, last: upLast });
+ipcMain.handle('upscale:get', () => upState());
+ipcMain.handle('upscale:info', async (_e, name) => {
+  const x = videoNamed(name);
+  if (!x) return null;
+  const key = `${name}|${x.mtime}|${x.size}`;
+  if (!upInfo.has(key)) {
+    try { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, width: p.width, height: p.height, big: p.k < 1.05 }); }
+    catch (e) { return { error: e.message }; }
+  }
+  return { ...upInfo.get(key), tool: !!upTool(), battery: onBattery(), pace: settings.upscalePace || null };
+});
+ipcMain.handle('upscale:start', (_e, { name, from, to } = {}) => {
+  const x = videoNamed(name), tool = upTool();
+  if (up) return { ok: false, error: 'A video is already being made 1080p.' };
+  if (job) return { ok: false, error: 'Wait for the export to finish first.' };
+  if (!x) return { ok: false, error: "That video isn't in the Renders folder any more." };
+  if (!tool) return { ok: false, error: 'Shotline needs the free Real-ESRGAN program for this.' };
+  const part = Number.isFinite(from) && Number.isFinite(to), length = part ? to - from : 0;
+  if (part && !(from >= 0 && length >= 0.1)) return { ok: false, error: 'The end has to come after the start.' };
+  const out = nextBigPath(name, part), began = Date.now(), awake = powerSaveBlocker.start('prevent-display-sleep'); // idle sleep would pause it
+  upLast = null;
+  const mine = up = { state: { name, stage: 'Getting ready', pct: 0 } };
+  mine.job = upscale.start({ ffmpeg: ffmpegPath(), tool, file: x.file, out, from: part ? from : 0, length, onProgress: (p) => { mine.state = { name, ...p, battery: onBattery() }; send('upscale:update', upState()); } });
+  mine.job.done.then(async (r) => {
+    powerSaveBlocker.stop(awake);
+    if (r.ok) {
+      const seconds = (Date.now() - began) / 1000;
+      if (!SMOKE && !onBattery() && r.unique > 100) saveSettings({ upscalePace: seconds / r.unique });
+      if (!part) { try { const s = await scenesOf(ffmpegPath(), x.file, null); if (s) saveScenes(out, s.film, s.shots); } catch { /* it can be measured later */ } }
+      upLast = { ok: true, name: r.name, from: name, seconds, card: r.card, note: r.note };
+    } else upLast = { ...r, from: name };
+    up = null;
+    send('upscale:update', upState());
+  });
+  return { ok: true };
+});
+ipcMain.handle('upscale:cancel', () => { if (up) up.job.cancel(); });
+ipcMain.handle('upscale:sample', async (_e, { name, at }) => {
+  const x = videoNamed(name), tool = upTool();
+  if (up) return { ok: false, error: 'Wait for the video being made 1080p first.' };
+  if (!x || !tool) return { ok: false, error: x ? 'Shotline needs the free Real-ESRGAN program for this.' : 'That video is gone.' };
+  try { return await upscale.sample({ ffmpeg: ffmpegPath(), tool, file: x.file, at }); } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('upscale:folder', async (_e, what) => {
+  if (what === 'get') { shell.openExternal('https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0'); return null; }
+  const r = await dialog.showOpenDialog(win, { title: 'Choose the Real-ESRGAN folder', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  if (!upscale.findTool([r.filePaths[0]])) return { ok: false, error: "Real-ESRGAN isn't in that folder. Choose the folder you unzipped it into." };
+  saveSettings({ upscalerDir: r.filePaths[0] });
+  return { ok: true };
+});
+// Bring a video from anywhere (a Kling download, say) into Renders. The original stays where it is.
+ipcMain.handle('video:add', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Add a video to Renders', defaultPath: app.getPath('downloads'), filters: [{ name: 'MP4 videos', extensions: ['mp4'] }], properties: ['openFile'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const src = r.filePaths[0], dir = rendersDir();
+  if (path.resolve(path.dirname(src)) === path.resolve(dir)) return { ok: true, name: path.basename(src), exports: listExports() };
+  const stem = path.basename(src).replace(/\.mp4$/i, '');
+  let name = `${stem}.mp4`;
+  for (let n = 2; fs.existsSync(path.join(dir, name)); n++) name = `${stem}_v${n}.mp4`;
+  const part = path.join(dir, `${name}.part`);
+  try { await fs.promises.copyFile(src, part); fs.renameSync(part, path.join(dir, name)); return { ok: true, name, exports: listExports() }; }
+  catch (e) { fs.rm(part, { force: true }, () => {}); return { ok: false, error: `Couldn't add the video: ${e.message}` }; }
+});
+app.on('before-quit', () => { if (up) up.job.cancel(); });
 
 // ---------- Smoke test (npm run smoke) ----------
 ipcMain.handle('smoke:capture', async (_e, name) => {

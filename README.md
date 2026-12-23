@@ -66,6 +66,14 @@ The first renders the MP4 with shot info, the second without it, and the third m
 - Light, Dark and Auto themes. Auto follows sunset and sunrise for your location
   (pin button; it estimates from your time zone until you set one).
 
+## Make it 1080p
+
+Renders tab, open a video, **Make it 1080p**. It sharpens a smaller video (a 480p Kling draft, say) on this computer for free,
+keeps the sound, and saves a new file. **Compare one picture first** shows before and after; **Just a part** does only the seconds you pick.
+It uses the best graphics card it finds and moves to the next one if that card stops. **Add a video…** copies a video in from anywhere.
+It needs [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) unzipped in `Tools/Real-ESRGAN` beside the `Renders` folder, or in any folder you choose in the app.
+It only sharpens: it can't redraw a face or hand that came out wrong.
+
 Not yet: Kling enhancement, audio tracks.
 
 ## Self-test

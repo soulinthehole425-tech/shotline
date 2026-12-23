@@ -39,7 +39,8 @@ const state = {
   playing_render: null, viewing: null, video: null, // video: the open render's own scenes { name, shots, total, thumbs, sel, about }
   newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
-  board: { active: false, status: '', error: null, file: null }
+  board: { active: false, status: '', error: null, file: null },
+  up: { info: {}, part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null }
 };
 const shotInfoOn = () => state.settings.shotInfo !== false;
 
@@ -272,14 +273,15 @@ function renderSide() {
     const cur = list.find((x) => x.name === state.playing_render) || list[0];
     const board = cur && cur.kind === 'storyboard';
     body = !list.length
-      ? `<div class="empty">No renders yet.<br>Click <b>Export</b>, or ask your AI to render the film or make a storyboard. Each one appears here.</div>`
+      ? `<div class="empty">No renders yet.<br>Click <b>Export</b>, or ask your AI to render the film or make a storyboard. Each one appears here.</div><button class="btn" data-a="add-video">Add a video…</button>`
       : `<div class="player">
           <div class="player-meta"><b class="mono">${esc(cur.name)}</b><span class="muted">${board ? 'Storyboard · ' : ''}${ago(cur.mtime)} · ${(cur.size / 1e6).toFixed(1)} MB</span></div>
           <div style="display:flex;gap:6px">
             <button class="btn small" data-a="open-file" data-f="${esc(cur.file)}">${board ? 'Open PDF' : 'Open in video player'}</button>
             <button class="btn small" data-a="reveal-file" data-f="${esc(cur.file)}">Show in folder</button></div>
         </div>
-        <div class="section">All renders</div>
+        ${board ? '' : upscaleCard(cur)}
+        <div class="section" style="display:flex;align-items:center">All renders<span class="spacer"></span><button class="btn small" data-a="add-video" title="Copy a video from your computer into Renders">Add a video…</button></div>
         ${list.map((x) => `<button class="render-row ${x.name === cur.name ? 'on' : ''} ${x.name === state.viewing ? 'viewing' : ''} ${x.name === state.newRender && Date.now() < state.newRenderUntil ? 'fresh' : ''}" data-a="play-render" data-v="${esc(x.name)}" aria-pressed="${x.name === cur.name}">
           ${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono">${esc(x.name)}</span><span class="muted">${ago(x.mtime)}</span></button>`).join('')}`;
   } else if (state.scene) {
@@ -311,6 +313,98 @@ function renderSide() {
         <button class="btn primary" disabled>Enhance shot ${i + 1}</button></div>`;
   }
   $('side').innerHTML = tabs + `<div class="side-body">${body}</div>`;
+}
+
+// ---------- Make it 1080p ----------
+const mins = (s) => (s < 55 ? `${Math.max(5, Math.ceil(s / 5) * 5)} seconds` : s < 90 ? '1 minute' : `${Math.round(s / 60)} minutes`);
+function upscaleCard(x) {
+  const u = state.up, i = u.info[x.name], r = u.running;
+  if (u.forName !== x.name) { u.forName = x.name; u.part = false; u.from = 0; u.to = 0; u.error = null; }
+  if (!i) { loadUpInfo(x.name); return ''; }
+  const head = '<div style="display:flex;align-items:center;gap:8px"><b>Make it 1080p</b><span class="tag">Free</span></div>';
+  if (r) return `<div class="card">${head}<div id="upRun">${upRunning(r)}</div><button class="btn" data-a="up-cancel">Cancel</button></div>`;
+  if (i.error) return '';
+  const last = u.last && (u.last.name === x.name || u.last.from === x.name) ? u.last : null;
+  const ended = last && last.ok ? `<div class="notice ok">${last.name === x.name ? 'Done' : 'Saved a 1080p copy'} in ${mins(last.seconds)}.${last.note ? ` ${esc(last.note)}` : ''}</div>`
+    : last && last.error ? `<div class="notice err" role="alert">${esc(last.error)}</div>` : '';
+  if (i.big) return `<div class="card">${ended}<span class="muted" style="font-size:12px">This video is already 1080p or bigger (${i.w}×${i.h}).</span></div>`;
+  if (!i.tool) return `<div class="card">${head}<span class="muted" style="font-size:12px;line-height:1.5">This uses Real-ESRGAN, a free program. Download it, unzip it, then show Shotline the folder.</span>
+    ${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
+    <div style="display:flex;gap:6px"><button class="btn small" data-a="up-get">Get it</button><button class="btn small" data-a="up-folder">Choose its folder…</button></div></div>`;
+  const secs = u.part ? Math.max(0, u.to - u.from) : i.duration, fps = 24;
+  return `<div class="card">${head}
+    <span class="muted" style="font-size:12px;line-height:1.5">Sharpens ${i.w}×${i.h} to ${i.width}×${i.height} on this computer. It can't fix faces or hands that are already wrong.</span>
+    <div class="seg wide" role="group" aria-label="How much of the video">
+      <button data-a="up-part" data-v="" aria-pressed="${!u.part}">Whole video</button><button data-a="up-part" data-v="1" aria-pressed="${u.part}">Just a part</button></div>
+    ${u.part ? `<div style="display:flex;align-items:end;gap:6px">
+      ${[['from', 'From'], ['to', 'To']].map(([k, l]) => `<label style="display:flex;flex-direction:column;gap:3px;font-size:12px;width:66px">${l} (sec)<input class="num" id="up-${k}" type="number" min="0" max="${i.duration.toFixed(2)}" step="0.5" value="${u[k]}"></label>`).join('')}
+      <button class="btn small" data-a="up-scene" title="Use the scene the video is on now">This scene</button></div>` : ''}
+    ${i.battery ? '<div class="notice warn">Plug in the charger first. On battery this takes several times longer.</div>' : ''}
+    ${ended}${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
+    <button class="btn primary" data-a="up-start">Make it 1080p</button>
+    <button class="btn" data-a="up-sample" ${u.sampling ? 'disabled' : ''}>${u.sampling ? 'Making one picture…' : 'Compare one picture first'}</button>
+    <span class="muted" id="upGuess" style="font-size:11.5px">${upGuess(i, secs, fps)}</span></div>`;
+}
+const upGuess = (i, secs, fps) => (i.pace && !i.battery && secs > 0 ? `Takes about ${mins(i.pace * secs * fps)}. Saved as a new video; this one isn't changed.` : "Saved as a new video; this one isn't changed.");
+function upRunning(r) {
+  const pct = Math.floor(r.pct || 0);
+  return `<div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(r.stage)}</span><b class="mono">${pct}%</b></div>
+    <div class="bar" role="progressbar" aria-label="Make it 1080p" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>
+    <span class="muted" style="font-size:11.5px">${r.left != null ? `About ${mins(r.left)} left` : r.stage === 'Sharpening' ? 'Working out the time…' : ''}${r.card ? `${r.left != null || r.stage === 'Sharpening' ? ' · ' : ''}${esc(r.card.replace(/ with Max-Q Design|NVIDIA GeForce |\(R\)/g, ''))}` : ''}</span>
+    <span class="muted mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</span>
+    ${r.battery ? '<div class="notice warn">On battery this is several times slower. Plug in the charger.</div>' : ''}
+    ${r.note ? `<div class="notice warn">${esc(r.note)}</div>` : ''}`;
+}
+async function loadUpInfo(name) {
+  const u = state.up;
+  if (u.loading === name) return;
+  u.loading = name;
+  const i = await api.call('upscale:info', name).catch(() => null);
+  if (u.loading === name) u.loading = null;
+  u.info[name] = i || { error: 'gone' };
+  if (state.tab === 'renders') renderSide();
+}
+function receiveUpscale(d) {
+  const u = state.up, was = !!u.running;
+  u.running = d.running; u.last = d.last;
+  if (d.running && was && $('upRun')) { $('upRun').innerHTML = upRunning(d.running); return; }
+  if (!d.running) u.info = {}; // charger, speed and program may have changed
+  if (state.tab === 'renders') renderSide();
+}
+api.onUpscale(receiveUpscale);
+async function startUpscale() {
+  const u = state.up, i = u.info[u.forName]; if (!i || u.running) return;
+  u.error = null;
+  if (u.part && !(u.from >= 0 && u.to > u.from && u.from < i.duration)) { u.error = 'The end has to come after the start.'; return renderSide(); }
+  const r = await api.call('upscale:start', { name: u.forName, ...(u.part ? { from: u.from, to: Math.min(u.to, i.duration) } : {}) });
+  if (!r.ok) u.error = r.error; else u.running = u.running || { name: u.forName, stage: 'Getting ready', pct: 0 };
+  renderSide();
+}
+async function sampleUpscale() {
+  const u = state.up, name = u.forName;
+  if (state.viewing !== name) showInViewport(name, false);
+  const vid = $('renderVideo'); if (vid) vid.pause();
+  u.sampling = true; u.error = null; renderSide();
+  const r = await api.call('upscale:sample', { name, at: vid ? vid.currentTime : 0 }).catch((e) => ({ ok: false, error: e.message }));
+  u.sampling = false;
+  if (!r.ok) u.error = r.error;
+  else if (state.viewing === name) {
+    const el = $('renderView'), old = el.querySelector('.rv-compare'); if (old) old.remove();
+    el.insertAdjacentHTML('beforeend', `<div class="rv-compare" style="--cut:50%"><img alt="Before" src="${r.before}"><img class="after" alt="After" src="${r.after}"><i></i>
+      <span class="l">Before</span><span class="r">After</span>
+      <input type="range" min="0" max="100" value="50" aria-label="Slide between before and after"><button class="rv-back" data-a="up-close">Close comparison</button></div>`);
+  }
+  renderSide();
+}
+document.addEventListener('input', (ev) => {
+  if (ev.target.closest('.rv-compare')) ev.target.parentElement.style.setProperty('--cut', `${ev.target.value}%`);
+  const k = { 'up-from': 'from', 'up-to': 'to' }[ev.target.id];
+  if (k) { const u = state.up, i = u.info[u.forName]; u[k] = parseFloat(ev.target.value) || 0; if (i && $('upGuess')) $('upGuess').textContent = upGuess(i, Math.max(0, u.to - u.from), 24); }
+});
+function useScene() { // the scene the video is on, as the part to sharpen
+  const u = state.up, v = state.video, vid = videoEl(), i = u.info[u.forName];
+  if (v && vid && v.name === u.forName && v.shots.length) { const n = videoSceneAt(vid.currentTime); u.from = Math.round(videoStart(n) * 100) / 100; u.to = Math.round((videoStart(n) + v.shots[n].length) * 100) / 100; }
+  else { u.from = 0; u.to = Math.min(5, Math.floor(i.duration * 100) / 100); }
 }
 
 const renderUrl = (x) => `app://shotline/__exports/${encodeURIComponent(x.kind === 'storyboard' ? x.preview || '' : x.name)}?v=${Math.round(x.mtime)}`;
@@ -587,6 +681,15 @@ document.addEventListener('click', async (ev) => {
     case 'shot-info': state.settings = await api.call('settings:set', { shotInfo: el.checked }); renderPopover(); break;
     case 'make-board': makeStoryboard(); break;
     case 'cancel-export': exportCancel = true; break;
+    case 'up-start': startUpscale(); break;
+    case 'up-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('upscale:cancel'); break;
+    case 'up-sample': sampleUpscale(); break;
+    case 'up-close': { const c = document.querySelector('.rv-compare'); if (c) c.remove(); break; }
+    case 'up-part': state.up.part = !!v; if (v && !(state.up.to > state.up.from)) useScene(); renderSide(); break;
+    case 'up-scene': useScene(); renderSide(); break;
+    case 'up-get': api.call('upscale:folder', 'get'); break;
+    case 'up-folder': { const r = await api.call('upscale:folder', 'choose'); if (r) { state.up.error = r.ok ? null : r.error; if (r.ok) state.up.info = {}; renderSide(); } break; }
+    case 'add-video': { const r = await api.call('video:add'); if (!r) break; if (!r.ok) { showProblem(r); break; } state.exports = r.exports; showNewRender(r.name); renderSide(); break; }
     case 'open-file': api.call('file:open', el.dataset.f); break;
     case 'reveal-file': api.call('file:reveal', el.dataset.f); break;
     case 'save-loc': {
@@ -867,6 +970,7 @@ async function init() {
   const d = await api.call('app:init');
   state.settings = d.settings;
   state.exports = d.exports || [];
+  api.call('upscale:get').then(receiveUpscale);
   state.file = d.project.file;
   receive({ scene: d.scene, errors: d.errors || [], warnings: d.warnings || [], history: d.history, changedAt: Date.now() });
   setInterval(() => { applyTheme(); renderHeader(); if (state.tab === 'changes') renderSide(); }, 15000);
@@ -991,6 +1095,24 @@ async function smoke() {
     step('full screen for the film', { f2, top2, back2 }, fits(f2) && top2 === 'view' && !back2.on && back2.w < f2.w);
     document.querySelector(`[data-a="play-render"][data-v="${fakeName}"]`).click(); await sleep(600);
     step('ui renders', await api.call('smoke:capture', 'ui-renders'));
+    // Make it 1080p: compare one picture, then sharpen a second of the video. Skipped where Real-ESRGAN isn't installed.
+    await waitFor(() => state.up.info[fakeName], 8000);
+    if (state.up.info[fakeName] && state.up.info[fakeName].tool) {
+      document.querySelector('[data-a="up-sample"]').click();
+      const cmp = await waitFor(() => document.querySelector('.rv-compare'), 25000); await sleep(300);
+      step('1080p comparison', { cmp: !!cmp, error: state.up.error }, !!cmp);
+      await api.call('smoke:capture', 'ui-1080p-compare');
+      if (cmp) document.querySelector('[data-a="up-close"]').click();
+      document.querySelector('[data-a="up-part"][data-v="1"]').click();
+      for (const [id, val] of [['up-from', 0.25], ['up-to', 0.75]]) { $(id).value = val; $(id).dispatchEvent(new Event('input', { bubbles: true })); }
+      document.querySelector('[data-a="up-start"]').click();
+      const ran = await waitFor(() => state.up.running && state.up.running.pct > 0 && $('upRun'), 25000);
+      await api.call('smoke:capture', 'ui-1080p-running');
+      const finished = await waitFor(() => !state.up.running && state.up.last, 30000), res1 = state.up.last;
+      const opened = finished && res1.ok && await waitFor(() => state.viewing === res1.name && $('renderVideo').videoHeight > 0, 8000), big = $('renderVideo');
+      step('make it 1080p', { ran, res1, size: big && `${big.videoWidth}x${big.videoHeight}`, length: big && big.duration }, !!(ran && opened && Math.min(big.videoWidth, big.videoHeight) >= 1060 && Math.abs(big.duration - 0.5) < 0.1));
+      await sleep(500); await api.call('smoke:capture', 'ui-1080p-done');
+    }
     // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
     state.pop = 'export'; renderAll();
     const sb = await makeStoryboard();
