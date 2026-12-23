@@ -137,7 +137,10 @@ def mark(shape, pos, d=0, **k): return sh(shape, pos, OR, glow=k.pop('glow', 1.1
 def circ(pos, r, d=0, rot=(0, 0, 0), th=.0042, anim=None):
     pts = [[round(r * math.cos(a), 4), round(r * math.sin(a), 4), 0] for a in [i * math.pi / 10 for i in range(21)]]
     return sh('tube', pos, OR, rotation=list(rot), path=pts, radius=th, glow=1.1, animate=anim or off(d))
-def head_shape(who):
+BROW = {'menace': [(.008, .0275), (.018, .0288), (.031, .0342), (.044, .0383), (.057, .0355)], 'mara': [(.009, .0305), (.018, .0315), (.031, .0372), (.045, .0425), (.058, .0398)]}   # pulled down for the glare
+def brow_y(who, ax):
+    b = BROW[who]; ax = max(b[0][0], min(b[-1][0], ax)); i = max(j for j in range(len(b)) if b[j][0] <= ax); return curve([q[0] for q in b], [q[1] for q in b], i, ax)
+def head_shape(who, glare=False):
     """one continuous sculpted face: rings of (half width, front, back) with nose, sockets, cheekbones, lips and jaw pushed out of it"""
     M = who == 'menace'
     R = [(-.137, .001, .062, .058), (-.131, .026, .083, .03), (-.116, .040, .090, -.004), (-.095, .053, .089, -.035), (-.07, .062, .087, -.055), (-.04, .068, .088, -.075), (0, .073, .089, -.088),
@@ -155,6 +158,14 @@ def head_shape(who):
         z = h * g(x, (.0062 + (.0035 if y < -.012 else .0035 * max(0, 1 - (y + .012) / .03))) * nb)
         z += .0085 * nb * g(ax - .0125 * nb, .0052) * g(y + .0255, .0062) - .0085 * g(ax - .033, .0135) * g(y - .021, .0095) + (.008 if M else .004) * g(ax - .031, .02) * g(y - (.042 if M else .047), .007)
         z += (.0055 if M else .0062) * g(ax - .047, .014) * g(y + .008, .013) - (.003 if M else .0025) * g(ax - .045, .012) * g(y + .045, .013) + (.0045 if M else .0095) * g(x, .0175) * g(y + .0512, .0042) + (.005 if M else .011) * g(x, .0155) * g(y + .0645, .0050)
+        if glare and y > -.03:   # brow ridge pushed down and in, creases between the brows, across the bridge, under the eyes and over the forehead
+            ax = math.sqrt(x*x + .0022**2); by = brow_y(who, ax); in_ = min(1, max(0, (.064 - ax) / .012))
+            z += .0058 * g(y - by - .001, .0050) * in_ + .0030 * g(ax - .010, .0045) * g(y - by, .006)
+            for x0, d_ in ((.0052, .0019), (.0098, .0010)): z -= d_ * g(ax - x0 - .10 * (y - .036), .00095) * g(y - .038, .0085)
+            z -= .0016 * g(y - .0195 - .10 * ax, .0011) * g(x, .0062) + .0011 * g(y - .0145, .001) * g(x, .0058)
+            ey = .0195 - (.0100 if M else .0118) + 5.5 * (ax - .033)**2; z -= .0017 * g(y - ey, .0011) * g(ax - .031, .013) - .0012 * g(y - ey - .0026, .0018) * g(ax - .031, .012)
+            for y0, d_ in ((.0595, .0013), (.0685, .0010)): z -= d_ * g(y - y0 - .0022 * math.cos(ax * 95), .0011) * g(x, .030)
+            z -= .0012 * g(y - .0165 + .45 * (ax - .056), .0009) * g(ax - .0585, .005) + .0010 * g(y - .0215 - .25 * (ax - .056), .0009) * g(ax - .0590, .005)
         return z - .0035 * g(x, .016) * g(y + .078, .005) + (.007 * g(x, .019) * g(y + .115, .012) if M else .005 * g(x, .013) * g(y + .108, .011))
     def pt(y, th):
         w, f, k = prof(y); c, s_ = math.cos(th), math.sin(th); zc = min(f, max(k, -.008)); x = w * s_
@@ -164,11 +175,12 @@ def head_shape(who):
     return pt, surf
 def grid(P_, n, **k):
     m_ = len(P_) // n; return dict(points=[[round(c, 5) for c in q] for q in P_], faces=[[j*n + i, j*n + i + 1, (j+1)*n + i + 1, (j+1)*n + i] for j in range(m_ - 1) for i in range(n - 1)], facets=False, **k)
-def face(who, skin, dark, iris, lips, nose, brow):
-    M = who == 'menace'; pt, surf = head_shape(who); n = 57
-    ths = [math.copysign(abs(u)**1.45, u) * math.pi for u in [i / (n - 1) * 2 - 1 for i in range(n)]]
+def face(who, skin, dark, iris, lips, nose, brow, glare=False):
+    M = who == 'menace'; pt, surf = head_shape(who, glare); n = 141 if glare else 57
+    ths = [math.copysign(abs(u)**(1.6 if glare else 1.45), u) * (1.9 if glare else math.pi) for u in [i / (n - 1) * 2 - 1 for i in range(n)]]
     y0, y1 = (-.137, .129) if M else (-.128, .124)
     rows = [-.137, -.134, -.131, -.126, -.12] + [-.114 + .0068*i for i in range(6)] + [-.074 + .0029*i for i in range(22)] + [-.008 + .0055*i for i in range(14)] + [.071, .08, .089, .098, .106, .113, .119, .124, .127, .129]
+    if glare: rows = [q for q in rows if q < -.006 or q > .075] + [-.005 + .0010*i for i in range(80)]; rows.sort()
     k = [sh('mesh', (0, 0, 0), skin, finish='skin', **grid([pt(y, t) for y in [y0] + [q for q in rows if y0 < q < y1] + [y1] for t in ths], n))]
     if M:   # stubble: the same surface, a touch darker
         random.seed(4); P_, F_ = [], []
@@ -191,8 +203,8 @@ def face(who, skin, dark, iris, lips, nose, brow):
         k.append(sh('mesh', (0, 0, 0), lips, finish='satin', **grid(P_, 15)))
     k.append(sh('tube', (0, 0, 0), '#2a1210', path=[surf(x, -.0573 - .0006*(abs(x) > .018), .0011) for x in (-.0235, -.016, -.008, 0, .008, .016, .0235)], radius=[.0004, .0009, .0009, .0009, .0009, .0009, .0004], sides=5))
     for sx in (1, -1):   # almond eyes set in the sockets
-        L_ = .0152 if M else .0172; cx, cy = sx*(.0325 if M else .0335), .0195; ha, hb = (.0053, .0040) if M else (.0082, .0054)
-        lid = lambda u, a: (a * max(0, 1 - u*u)**.62) + (.0008 if M else .0026)*u   # outer corner sits a little higher
+        L_ = .0152 if M else .0172; cx, cy = sx*(.0325 if M else .0335), .0195; ha, hb = ((.0040, .0034) if M else (.0056, .0044)) if glare else (.0053, .0040) if M else (.0082, .0054)
+        lid = lambda u, a: (a * max(0, 1 - u*u)**.62) * (1 + (.30*u if glare and a > 0 else 0)) + ((.0014 if M else .0030) if glare else .0008 if M else .0026)*u   # outer corner sits a little higher; in the glare the inner lid is pressed down
         ez = lambda x, y: surf(x, y, .0012 + .0030*max(0, 1 - ((x - cx)/L_)**2))
         def pat(us, lo, hi, col, o=0, **kw):
             P_ = [[q[0], q[1], q[2] + o] for v in (0, .25, .5, .75, 1) for u in us for q in [ez(cx + sx*u*L_, cy + lo(u) + (hi(u) - lo(u))*v)]]
@@ -200,15 +212,42 @@ def face(who, skin, dark, iris, lips, nose, brow):
             if sx < 0: f['faces'] = [q[::-1] for q in f['faces']]
             return sh('mesh', (0, 0, 0), col, **f)
         k.append(pat([i/8 - 1 for i in range(17)], lambda u: lid(u, -hb), lambda u: lid(u, ha), '#cfc9c2', finish='satin'))
-        for rad, col, o in ((.0068 if M else .0082, dark, .0003), (.0059 if M else .0071, iris, .0006), (.0027 if M else .0034, '#040404', .0009)):
-            cr = lambda u: math.sqrt(max(0, rad*rad - (u*L_)**2)); k.append(pat([q/8*rad/L_ for q in range(-8, 9)], lambda u: max(lid(u, -hb), -cr(u) + .0008), lambda u: min(lid(u, ha), cr(u) + .0008), col, o, finish='satin'))
-        k.append(sh('sphere', ez(cx + .0022, cy + .003), '#ffffff', radius=.0009, glow=1))
+        up_ = .0013 if glare else .0008   # irises ride up under the lid when he or she looks out from under the brow
+        rings = ((.0068 if M else .0080, dark, .0003), (.0059 if M else .0070, iris, .0006), (.0027 if M else .0034, '#040404', .0009))
+        if glare: rings = ((.0067 if M else .0076, dark, .0002), (.0061 if M else .0069, ('#3d6f94' if M else '#5a2f10'), .0004), (.0051 if M else .0058, ('#7fb6dc' if M else '#93571f'), .0006), (.0036 if M else .0043, ('#c4e6fa' if M else '#c98a3a'), .0008), (.0021 if M else .0025, '#020202', .0010))
+        for rad, col, o in rings:
+            cr = lambda u: math.sqrt(max(0, rad*rad - (u*L_)**2)); k.append(pat([math.sin(q/24*math.pi/2)*rad/L_ for q in range(-24, 25)] if glare else [q/8*rad/L_ for q in range(-8, 9)], lambda u: max(lid(u, -hb), -cr(u) + up_), lambda u: min(lid(u, ha), cr(u) + up_), col, o, finish='satin'))
+        if glare:
+            random.seed(7)
+            for q in range(34):   # fine streaks in the iris
+                a = 2*math.pi*q/34; r0, r1 = (.0023, .0056) if M else (.0027, .0063); pp = [(r*math.cos(a + .05), r*math.sin(a + .05) + up_) for r in (r0, (r0 + r1)/2, r1*random.uniform(.8, 1))]
+                if all(lid(x_/L_, -hb) + .0002 < y_ < lid(x_/L_, ha) - .0002 for x_, y_ in pp): k.append(sh('tube', (0, 0, 0), random.choice(('#dff3ff', '#2f5f86') if M else ('#e0a552', '#4a240b')), path=[[c_ + (.0011 if i_ == 2 else 0) for i_, c_ in enumerate(ez(cx + x_, cy + y_))] for x_, y_ in pp], radius=[.0001, .00016, .0001], sides=4))
+            k.append(pat([i/8 - 1 for i in range(17)], lambda u: max(lid(u, -hb), lid(u, ha) - .0015*max(0, 1 - u*u)**.4), lambda u: lid(u, ha), '#1a0f0d', .0012))   # shadow the lid throws on the eye
+        k.append(sh('sphere', [c_ + (.0014 if i_ == 2 else 0) for i_, c_ in enumerate(ez(cx + .0019, cy + .0021))] if glare else ez(cx + .0022, cy + .003), '#ffffff', radius=.00055 if glare else .0009, glow=.7 if glare else 1))
         E_ = lambda a, o, m_: [[q[0], q[1], q[2] + o] for u in (-1.03, -.75, -.4, 0, .4, .75, 1.08) for q in [ez(cx + sx*u*L_, cy + lid(max(-1, min(1, u)), a) + m_)]]
-        k += [sh('tube', (0, 0, 0), '#0c0808', path=E_(ha, .0006, .0004), radius=[.0004, .0011, .0015, .0016, .0017, .0017, .0005] if M else [.0005, .0014, .0019, .0022, .0025, .0027, .0008], sides=6), sh('tube', (0, 0, 0), skin, path=E_(ha, .0002, .0036), radius=[.0008, .0018, .0024, .0025, .0024, .0019, .0008], finish='skin', sides=8),
-              sh('tube', (0, 0, 0), skin, path=E_(-hb, .0, -.0012), radius=[.0006, .0012, .0014, .0014, .0014, .0012, .0006], finish='skin', sides=6)]
-        k.append(sh('tube', (0, 0, 0), brow, path=[surf(sx*x, y, .0008) for x, y in (((.010, .031), (.02, .0345), (.032, .040), (.044, .0425), (.056, .038)) if M else ((.011, .0375), (.02, .0415), (.032, .0475), (.045, .0495), (.057, .043)))], radius=[.003, .0042, .004, .003, .0008] if M else [.0022, .0034, .0032, .0023, .0006], sides=7))
+        k += [sh('tube', (0, 0, 0), '#0c0808', path=E_(ha, .0006, .0004), radius=[.0004, .0011, .0015, .0016, .0017, .0017, .0005] if M else [.0005, .0014, .0019, .0022, .0025, .0027, .0008], sides=6), sh('tube', (0, 0, 0), skin, path=E_(-hb, .0, -.0012), radius=[.0006, .0012, .0014, .0014, .0014, .0012, .0006], finish='skin', sides=6) if not glare else
+              sh('tube', (0, 0, 0), skin, path=[[q_[0], q_[1], q_[2] + o_] for u, m_, o_ in ((-1.25, -.0004, -.0020), (-1.0, -.0010, -.0006), (-.6, -.0012, 0), (0, -.0012, 0), (.6, -.0012, 0), (1.0, -.0008, -.0005), (1.25, .0002, -.0020)) for q_ in [ez(cx + sx*u*L_, cy + lid(max(-1, min(1, u)), -hb) + m_)]], radius=[.0004, .0010, .0014, .0015, .0014, .0010, .0004], finish='skin', sides=8)]
+        if not glare: k.append(sh('tube', (0, 0, 0), skin, path=E_(ha, .0002, .0036), radius=[.0008, .0018, .0024, .0025, .0024, .0019, .0008], finish='skin', sides=8))
+        if glare:   # brows drawn hair by hair, a heavy fold over each eye, wet lower rim, lashes
+            random.seed(11 + sx); hairs = []
+            for q in range(330):
+                t = (q + random.random()) / 330; ax = lerp(BROW[who][0][0] - .001, BROW[who][-1][0], t); wd = (.0033 if M else .0027) * (1 - .75*max(0, t - .45)/.55); y_ = brow_y(who, ax) + random.uniform(-wd, wd)
+                l_ = random.uniform(.0050, .0085) * (1 - .3*t); an = math.radians(lerp(72, 8, min(1, t*2.2)) + random.uniform(-14, 14) - 14*(y_ > brow_y(who, ax)))
+                pp = [surf(sx*(ax + l_*f*math.cos(an)), y_ + l_*f*math.sin(an)*(.8 if y_ < brow_y(who, ax) else .35), o) for f, o in ((0, 0), (.5, .0012), (1, .0009))]
+                hairs.append(sh('tube', (0, 0, 0), random.choice((brow, '#0c0808', '#241815')), path=pp, radius=[.00012, .00025, .00004], sides=4))
+            k.append(grp(f'{who}-glare-brow-{sx}', (0, 0, 0), hairs, animate={'path': [{'t': 0, 'at': [0, 0, 0]}, {'t': 10.5, 'at': [0, 0, 0]}, {'t': 11.6, 'at': [-sx*.0008, -.0013, .0003]}]}))
+            k.append(sh('tube', (0, 0, 0), skin, path=[[q_[0], q_[1], q_[2] + o_] for u, m_, o_ in ((-1.22, .0006, -.0024), (-1.0, .0014, -.0008), (-.7, .0021, 0), (-.35, .0026, 0), (0, .0029, 0), (.4, .0031, 0), (.8, .0027, 0), (1.08, .0012, -.0006), (1.3, -.0004, -.0024)) for q_ in [ez(cx + sx*u*L_, cy + lid(max(-1, min(1, u)), ha) + m_)]], radius=[.0006, .0014, .0023, .0028, .0030, .0029, .0024, .0015, .0005], finish='skin', sides=10))
+            for q in range(26):
+                u = -.75 + 1.72*q/25; b0 = ez(cx + sx*u*L_, cy + lid(u, ha) + .0003); l_ = (.0030 if M else .0052)*(.5 + .5*max(0, u + .6)); k.append(sh('tube', (0, 0, 0), '#070505', path=[b0, [b0[0] + sx*l_*.25*(u + .3), b0[1] + l_*.10, b0[2] + l_*.6], [b0[0] + sx*l_*.5*(u + .3), b0[1] + l_*.42, b0[2] + l_*.8]], radius=[.00026, .0002, .00005], sides=4))
+        else: k.append(sh('tube', (0, 0, 0), brow, path=[surf(sx*x, y, .0008) for x, y in (((.010, .031), (.02, .0345), (.032, .040), (.044, .0425), (.056, .038)) if M else ((.011, .0375), (.02, .0415), (.032, .0475), (.045, .0495), (.057, .043)))], radius=[.003, .0042, .004, .003, .0008] if M else [.0022, .0034, .0032, .0023, .0006], sides=7))
         k.append(sh('sphere', (sx*(.083 if M and sx > 0 else .0755), .002, -.006), skin, radius=.026, scale=[.32, 1, .62], rotation=[-8, sx*18, 0], finish='skin'))
         k.append(sh('sphere', surf(sx*.0065*nose, -.0325, -.0012), '#1a0b09', radius=.0026, scale=[1.2, .6, .7]))
+    if glare:   # rain on the skin
+        random.seed(23)
+        for q in range(26):
+            x, y = random.uniform(-.058, .058), random.uniform(-.004, .07); 
+            if abs(y - .0195) < .012 and abs(abs(x) - .033) < .022: continue
+            r_ = random.uniform(.0004, .0009); k.append(sh('sphere', surf(x, y, .0001), '#dfe8ec' if M else '#a8683e', radius=r_, scale=[1, random.uniform(1, 1.9), .7], finish='glossy'))
     talk = {'mara': [5.2, 6.7], 'menace': [8.3, 9.3]}[who]; ks = [(0, 0)]
     def say(a, b):
         t = a; q = 0
@@ -218,6 +257,10 @@ def face(who, skin, dark, iris, lips, nose, brow):
     if M: say(38.7, 40.6)
     c = surf(0, -.0585, -.0018); k.append(sh('sphere', c, '#170605', radius=.0125, scale=[1, .36, .34], animate=on(*[(t, v if v == 0 else [1, .36*v[1], .34]) for t, v in ks])))
     return k
+GL = (10, 48)   # the glare: from the split-screen stare until his memories break in
+def faces(who, *a):
+    calm = face(who, *a); st = random.getstate(); hard = face(who, *a, glare=True); random.setstate(st)
+    return [grp(f'{who}-face-calm', (0, 0, 0), calm, animate=_on((0, 1), (GL[0] - .002, 1), (GL[0], 0), (GL[1], 0), (GL[1] + .002, 1))), grp(f'{who}-face-glare', (0, 0, 0), hard, animate=_on((0, 0), (GL[0] - .002, 0), (GL[0], 1), (GL[1], 1), (GL[1] + .002, 0)))]
 def limb(col, r0, r1, L, **k): return sh('lathe', (0, .02, 0), col, rotation=[180, 0, 0], profile=[[0, 0], [r0*.9, .012], [r0, L*.28], [r1*1.02, L*.8], [r1, L + .02], [0, L + .035]], **k)
 PARTS = {}
 def build(who):
@@ -266,8 +309,8 @@ def build(who):
     T0.append(sh('sphere', (0, -.02, -.005), suit, radius=.15 if M else .148, scale=[1, .72, .76], finish='satin' if not M else 'cloth'))
     # head
     if M:
-        H = face(who, skin, '#241a18', '#a9d3ee', '#9a6457', .95, '#1d1614')
-        H += [sh('sphere', (-.006, .053, -.018), '#17131a', radius=.090, scale=[.93, .97, 1.06], finish='satin'), sh('sphere', (.0115, .036, -.014), '#75695f', radius=.0885, scale=[.965, .98, 1.05], finish='matte')]
+        H = faces(who, skin, '#241a18', '#a9d3ee', '#9a6457', .95, '#1d1614')
+        H += [sh('sphere', (-.006, .053, -.018), '#17131a', radius=.090, scale=[.93, .97, 1.06], finish='satin'), sh('sphere', (.0115, .036, -.014), '#75695f', radius=.0885, scale=[.96, .98, 1.0], finish='matte')]
         random.seed(8)
         for i in range(120):
             a = random.uniform(-1.35, .42); b = random.uniform(-1.15, 1.0)      # across, front to back
@@ -289,7 +332,7 @@ def build(who):
         sf = head_shape(who)[1]
         for q in ([(.047, .003), (.05, -.018), (.049, -.04)], [(-.043, .06), (-.041, .045), (-.0405, .032)], [(-.043, .008), (-.045, -.006), (-.047, -.02)], [(.022, -.03), (.036, -.026), (.048, -.032)]): H.append(sh('tube', (0, 0, 0), '#9a5a4c', path=[sf(x, y, .0006) for x, y in q], radius=[.0004, .0013, .0004], sides=5))
     else:
-        H = face(who, skin, '#1c0f08', '#a5642a', '#96503f', 1.18, '#150e0d')
+        H = faces(who, skin, '#1c0f08', '#a5642a', '#96503f', 1.18, '#150e0d')
         H += [sh('sphere', (0, .050, -.020), '#120d0f', radius=.0885, scale=[.955, .985, 1.05], finish='matte')]
         for i in range(13):    # tight cornrows running back from the hairline
             u = (i - 6) / 6; a = u * 1.28; c, q = math.cos(a), math.sin(a)

@@ -115,8 +115,8 @@ shot('Boots in the rain', 1.6, 30, [4.5, .28, -1.5], [2.5, .85, -4], camera_to=[
 shot('The drive', 2.4, 44, [1.75, 1.62, -1.75], [.82, 1.2, -4], camera_to=[1.5, 1.55, -2.15], target_to=[.86, 1.27, -4], lens_to=47, focus='mara', blur=.12, rain=0, wind=0)
 shot('You are not hidden', 3, 75, hd('mara', 4, 2.2, -.12, .55), hd('mara', 4, 0, -.05, -.04), camera_to=hd('mara', 7, 1.5, -.02, .34), target_to=hd('mara', 7, 0, -.01, -.03), focus='mara-head', blur=.45)
 shot('Why are you here', 3, 50, [3.1, 1.74, -.74], [-2.5, 1.32, .05], camera_to=[2.9, 1.72, -.66], target_to=[-2.5, 1.35, .05], focus='menace-head', blur=.3)
-shot('The stare', 2, 85, hd('mara', 10, -.98, -.01, .16), hd('mara', 10, 0, .012, 0), camera_to=hd('mara', 11.9, -.86, -.01, .13), target_to=hd('mara', 11.9, 0, .012, 0),
-     split=dict(camera=hd('menace', 10, .98, -.01, .16), target=hd('menace', 10, 0, .012, 0), lens=85, camera_to=hd('menace', 11.9, .86, -.01, .13), target_to=hd('menace', 11.9, 0, .012, 0)))
+shot('The stare', 2, 150, hd('mara', 10, -.72, .004, .06), hd('mara', 10, 0, .009, 0), camera_to=hd('mara', 11.9, -.62, .004, .05), target_to=hd('mara', 11.9, 0, .009, 0),
+     split=dict(camera=hd('menace', 10, .72, -.006, -.06), target=hd('menace', 10, 0, -.004, 0), lens=150, camera_to=hd('menace', 11.9, .62, -.008, -.05), target_to=hd('menace', 11.9, 0, -.006, 0)))
 shot('She strikes first', 1.55, 52, [.7, 1.38, 4.3], [.42, 1.14, 0], camera_to=[.1, 1.36, 3.8], target_to=[-.08, 1.18, 0], glide='steady', shake=.12)
 shot('He is reading her', 1.45, 55, [1.25, 1.75, 1.35], [-.6, 1.4, .02], camera_to=[1.35, 1.72, 1.2], target_to=[-1.1, 1.42, .02], glide='steady', shake=.15, focus='menace-head', blur=.2)
 shot('He hits back', 1.3, 46, [.45, 1.3, 3.9], [.12, 1.16, 0], camera_to=[.2, 1.28, 3.5], target_to=[.1, 1.18, 0], glide='steady', shake=.12)
@@ -150,8 +150,13 @@ for s in SH:
     if s['name'].startswith('Memory'): s['rain'] = 0; s['wind'] = 0
 L = ['# DELAYED - Menace vs Mara. 60 seconds, night rain, a dead Nulls checkpoint.', '# Built only from Shotline shapes. Story and reasons for every beat: Prompts/Menace-vs-Mara-Story.md',
      '# Poses worked out by scripts/films/delayed.py so grabs and hits line up. Cameras are under shots: at the bottom.', 'film: Delayed', f'fps: {FPS}', 'aspect: 2.39', 'lighting: night', 'wind_dir: [0.4, 0, 0.6]', 'bloom: 0.35', 'fill: 9', '', 'objects:']
+dim = _on((0, 1), (9.99, 1), (10, .02), (11.98, .02), (12, 1))   # the stare has its own hard light
+for who, sx, key, edge in (('mara', 1, '#ffeedd', '#7f9cba'), ('menace', -1, '#d5e8ff', '#d9a684')):
+    h = hd(who, 11); f = -1 if who == 'mara' else 1
+    A(sh('sphere', [h[0] + f*.34, h[1] + .16, h[2] + sx*.42], key, id=f'stare-key-{who}', radius=.002, light=.44 if who == 'mara' else .52, reach=1.1, animate=_on((0, 0), (9.99, 0), (10, 1), (11.98, 1), (12, 0))))
+    A(sh('sphere', [h[0] + f*.10, h[1] + .05, h[2] - sx*.42], edge, id=f'stare-edge-{who}', radius=.002, light=.10 if who == 'mara' else .07, reach=1.0, animate=_on((0, 0), (9.99, 0), (10, 1), (11.98, 1), (12, 0))))
 # soft moonlight from high up so faces and bodies read
-A(sh('sphere', (-3, 9, 12), '#b9cfdd', id='moon-front', radius=.01, light=640, reach=45)); A(sh('sphere', (7, 8, 6), '#9fb9cc', id='moon-side', radius=.01, light=130, reach=40)); A(sh('sphere', (3.3, 9.5, -7.4), '#9cc4e6', id='moon-back', radius=.01, light=330, reach=40))
+A(sh('sphere', (-3, 9, 12), '#b9cfdd', id='moon-front', radius=.01, light=640, reach=45, animate=dim)); A(sh('sphere', (7, 8, 6), '#9fb9cc', id='moon-side', radius=.01, light=130, reach=40, animate=dim)); A(sh('sphere', (3.3, 9.5, -7.4), '#9cc4e6', id='moon-back', radius=.01, light=330, reach=40, animate=dim))
 for x in SET + OBJ: emit(x, 2, L)
 L.append(''); L.append('shots:')
 for s in SH:
