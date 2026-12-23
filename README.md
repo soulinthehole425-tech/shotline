@@ -28,6 +28,8 @@ back into `scene.yaml`, keeping your comments.
 
 - Live 3D preview (Three.js) with framing guides, play/pause, shot skipping and scrubbing
   (Space plays/pauses, ←/→ step one frame).
+- Full screen for the preview and for finished videos: the corner-arrows button, F, or a
+  double-click on the preview. Esc leaves it.
 - Timeline with shot thumbnails, camera-move labels and a playhead.
 - 11 camera moves, real lens focal lengths, 5 lighting presets, objects that move over time,
   and a camera that can follow an object.

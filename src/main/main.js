@@ -384,6 +384,11 @@ ipcMain.handle('smoke:capture', async (_e, name) => {
   fs.writeFileSync(out, img.toPNG());
   return out;
 });
+ipcMain.handle('smoke:clickFull', () => { // full screen only opens for a real click, so the test clicks as a person would
+  if (!SMOKE) return;
+  win.setIgnoreMouseEvents(true); // the invisible test window must not catch the user's own clicks
+  return win.webContents.executeJavaScript(`document.querySelector('.transport [data-a="full"]').click()`, true);
+});
 ipcMain.handle('smoke:writePng', (_e, { name, dataUrl }) => {
   const out = path.join(ROOT, 'smoke-output', `${name}.png`);
   fs.mkdirSync(path.dirname(out), { recursive: true });

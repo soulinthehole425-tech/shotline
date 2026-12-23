@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const calls = ['app:init', 'scene:patch', 'scene:addShot', 'scene:deleteShot','scene:undo', 'project:open', 'project:reveal', 'project:list', 'project:switch',
   'file:reveal', 'file:open', 'render:scenes', 'settings:set', 'export:start', 'export:frame', 'export:finish', 'storyboard:save',
-  'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:fakeRender', 'smoke:done'];
+  'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:fakeRender', 'smoke:clickFull', 'smoke:done'];
 
 contextBridge.exposeInMainWorld('shotline', {
   call: (name, payload) => {

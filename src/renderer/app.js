@@ -12,6 +12,7 @@ const MOVE_LABEL = { static: 'Static', 'push-in': 'Push in', 'pull-out': 'Pull o
 
 const sv = (body, size = 15, extra = '') => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${body}</svg>`;
 const ICON = {
+  full: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
   cam: sv('<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>', 15),
   camSm: sv('<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>', 11),
   folder: sv('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
@@ -64,9 +65,28 @@ function layoutViewport() {
   if (h > ah) { h = ah; w = h * aspect(); }
   const vp = $('viewport');
   vp.style.width = `${Math.floor(w)}px`; vp.style.height = `${Math.floor(h)}px`;
-  renderer.setSize(Math.floor(w), Math.floor(h), false);
+  const k = Math.min(1, 1920 / w); // on a very large screen, draw at 1920 wide and stretch, so playback stays smooth
+  renderer.setSize(Math.floor(w * k), Math.floor(h * k), false);
 }
 new ResizeObserver(layoutViewport).observe($('viewportWrap'));
+
+// Full screen: only the picture (the film preview or an open video) on a black background. Esc or F leaves it.
+const isFull = () => document.fullscreenElement === $('viewportWrap');
+async function toggleFull() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (state.scene) { state.pop = null; renderPopover(); await $('viewportWrap').requestFullscreen(); }
+  } catch (e) { console.warn(`Full screen didn't open: ${e.message}`); }
+}
+let restTimer = 0;
+function wakeCursor() { // the mouse pointer and labels fade away when the mouse rests
+  $('viewportWrap').classList.remove('resting'); clearTimeout(restTimer);
+  if (isFull()) restTimer = setTimeout(() => $('viewportWrap').classList.add('resting'), 1800);
+}
+document.addEventListener('fullscreenchange', () => { layoutViewport(); wakeCursor(); if (document.activeElement) document.activeElement.blur(); });
+$('viewportWrap').addEventListener('pointermove', wakeCursor);
+$('viewportWrap').addEventListener('dblclick', (ev) => { if (!ev.target.closest('.render-view, .render-overlay')) toggleFull(); });
+const FULL_BTN = () => `<button class="tbtn" data-a="full" title="Full screen (F)" aria-label="Full screen (F)">${ICON.full}</button>`;
 
 // While playing, frames are drawn quickly; a paused frame gets the full finish, once (no need to redraw a still picture).
 let shown = '';
@@ -345,7 +365,7 @@ function renderTransport() {
     <button class="tbtn" data-a="v-next" aria-label="Next scene">${ICON.next}</button>
     <span class="mono" id="tc" style="font-size:12px;margin-left:6px">${tc(vid ? vid.currentTime : 0)}</span>
     <span class="mono muted" style="font-size:12px">/ ${tc(v.total)}</span>
-    <div class="side-r"><span class="muted" style="font-size:12px">${v.loading ? 'Finding the scenes…' : `${v.shots.length} scene${v.shots.length === 1 ? '' : 's'} · ${Math.round(v.total * 10) / 10}s`}</span></div>`;
+    <div class="side-r"><span class="muted" style="font-size:12px">${v.loading ? 'Finding the scenes…' : `${v.shots.length} scene${v.shots.length === 1 ? '' : 's'} · ${Math.round(v.total * 10) / 10}s`}</span>${FULL_BTN()}</div>`;
     return;
   }
   $('transport').innerHTML = `
@@ -358,7 +378,7 @@ function renderTransport() {
     <button class="tbtn" data-a="next" aria-label="Next shot">${ICON.next}</button>
     <span class="mono" id="tc" style="font-size:12px;margin-left:6px">${tc(state.t)}</span>
     <span class="mono muted" style="font-size:12px">/ ${tc(totalLength())}</span>
-    <div class="side-r"><span class="muted" style="font-size:12px">${sc ? `${sc.shots.length} shots · ${totalLength()}s` : ''}</span></div>`;
+    <div class="side-r"><span class="muted" style="font-size:12px">${sc ? `${sc.shots.length} shots · ${totalLength()}s` : ''}</span>${FULL_BTN()}</div>`;
   $('guides').hidden = !state.guides;
 }
 
@@ -545,6 +565,7 @@ document.addEventListener('click', async (ev) => {
     case 'open': if (busy()) break; state.pop = null; renderPopover(); await api.call('project:open'); break;
     case 'reveal': api.call('project:reveal'); break;
     case 'undo': showProblem(await api.call('scene:undo', +el.dataset.id)); break;
+    case 'full': await toggleFull(); break;
     case 'guides': state.guides = !state.guides; renderTransport(); break;
     case 'play': closeViewport(); state.playing = !state.playing; if (state.playing && state.t >= totalLength() - 0.05) state.t = 0; renderTransport(); break;
     case 'prev': state.playing = false; selectShot(state.sel - (state.t - shotStart(state.sel) > 0.5 ? 0 : 1)); renderTransport(); break;
@@ -581,7 +602,11 @@ document.addEventListener('pointerdown', (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.target.closest('input, textarea, select, video') || !state.scene) return;
+  const wantsFull = ev.key.toLowerCase() === 'f' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.repeat;
+  if (ev.target.closest(`input, textarea, select${wantsFull ? '' : ', video'}`) || !state.scene) return;
+  if (wantsFull) { ev.preventDefault(); toggleFull(); return; }
+  if (ev.key === 'Escape' && document.fullscreenElement) { document.exitFullscreen(); return; }
+  if (ev.key === 'Delete' && document.fullscreenElement) return; // never delete a shot that can't be seen in the timeline
   const frame = 1 / state.scene.fps;
   // While a render is open, the keys control that video, never the film behind it.
   if (state.viewing && !state.pop && ev.key !== 'Escape') {
@@ -933,6 +958,15 @@ async function smoke() {
     const live = onTop();
     document.querySelector(`[data-a="play-render"][data-v="${fakeName}"]`).click(); await sleep(600);
     step('click a shot, then a video', { over, live, again: onTop() }, over === 'renderVideo' && live === 'view' && onTop() === 'renderVideo');
+    // Full screen fills the display with the video, then with the film, and comes back.
+    const full = async () => { await api.call('smoke:clickFull'); await sleep(900); const b = $('viewport').getBoundingClientRect(); return { on: isFull(), w: Math.round(b.width), h: Math.round(b.height), sw: innerWidth, sh: innerHeight }; };
+    const fits = (f) => f.on && (Math.abs(f.w - f.sw) <= 2 || Math.abs(f.h - f.sh) <= 2);
+    const f1 = await full(), top1 = onTop(), back1 = await full();
+    step('full screen for a video', { f1, top1, back1 }, fits(f1) && top1 === 'renderVideo' && !back1.on);
+    closeViewport(); await sleep(200);
+    const f2 = await full(), top2 = onTop(), back2 = await full();
+    step('full screen for the film', { f2, top2, back2 }, fits(f2) && top2 === 'view' && !back2.on && back2.w < f2.w);
+    document.querySelector(`[data-a="play-render"][data-v="${fakeName}"]`).click(); await sleep(600);
     step('ui renders', await api.call('smoke:capture', 'ui-renders'));
     // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
     state.pop = 'export'; renderAll();
