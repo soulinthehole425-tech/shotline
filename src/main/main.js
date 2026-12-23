@@ -394,15 +394,27 @@ function nextBigPath(name, part) {
 }
 const upState = () => ({ running: up ? up.state : null, last: upLast });
 ipcMain.handle('upscale:get', () => upState());
+async function sizeOf(x) {
+  const key = `${x.name}|${x.mtime}|${x.size}`;
+  if (!upInfo.has(key)) { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, width: p.width, height: p.height, big: p.k < 1.05 }); }
+  return upInfo.get(key);
+}
+// The size tag on each video in the Renders list. Wide films count by their width, so 976x416 is still 480p.
+ipcMain.handle('upscale:sizes', async () => {
+  const left = listExports().filter((x) => x.kind === 'video'), out = {};
+  await Promise.all([0, 1, 2, 3].map(async () => {
+    for (let x = left.shift(); x; x = left.shift()) {
+      try { const i = await sizeOf(x), long = Math.max(i.w, i.h); out[x.name] = long >= 3000 ? '4K' : i.big ? '1080p' : long > 1000 ? '720p' : '480p'; } catch { /* no tag for a video that can't be read */ }
+    }
+  }));
+  return out;
+});
 ipcMain.handle('upscale:info', async (_e, name) => {
   const x = videoNamed(name);
   if (!x) return null;
-  const key = `${name}|${x.mtime}|${x.size}`;
-  if (!upInfo.has(key)) {
-    try { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, width: p.width, height: p.height, big: p.k < 1.05 }); }
-    catch (e) { return { error: e.message }; }
-  }
-  return { ...upInfo.get(key), tool: !!upTool(), battery: onBattery(), pace: settings.upscalePace || null };
+  let i;
+  try { i = await sizeOf(x); } catch (e) { return { error: e.message }; }
+  return { ...i, tool: !!upTool(), battery: onBattery(), pace: settings.upscalePace || null };
 });
 ipcMain.handle('upscale:start', (_e, { name, from, to } = {}) => {
   const x = videoNamed(name), tool = upTool();

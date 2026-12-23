@@ -197,3 +197,8 @@ svg { flex: none; }
 .card > .btn { justify-content: center; }
 #upRun { display: flex; flex-direction: column; gap: 6px; }
 #upRun > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A long video name must never stretch the side panel. */
+.side, .side-body, .side-body > * { min-width: 0; }
+.player-meta b { overflow-wrap: anywhere; }
+.render-row .tag { flex: none; }
+.render-row .muted { white-space: nowrap; }

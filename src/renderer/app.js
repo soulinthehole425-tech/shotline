@@ -40,7 +40,7 @@ const state = {
   newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
   board: { active: false, status: '', error: null, file: null },
-  up: { info: {}, part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null }
+  up: { info: {}, sizes: {}, sizedFor: '', part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null }
 };
 const shotInfoOn = () => state.settings.shotInfo !== false;
 
@@ -270,6 +270,7 @@ function renderSide() {
         : `<div class="empty">No changes yet.<br>Try asking your AI: “In scene.yaml, make shot 2 a slow orbit at 85mm.”</div>`);
   } else if (state.tab === 'renders') {
     const list = state.exports;
+    loadSizes();
     const cur = list.find((x) => x.name === state.playing_render) || list[0];
     const board = cur && cur.kind === 'storyboard';
     body = !list.length
@@ -283,7 +284,7 @@ function renderSide() {
         ${board ? '' : upscaleCard(cur)}
         <div class="section" style="display:flex;align-items:center">All renders<span class="spacer"></span><button class="btn small" data-a="add-video" title="Copy a video from your computer into Renders">Add a video…</button></div>
         ${list.map((x) => `<button class="render-row ${x.name === cur.name ? 'on' : ''} ${x.name === state.viewing ? 'viewing' : ''} ${x.name === state.newRender && Date.now() < state.newRenderUntil ? 'fresh' : ''}" data-a="play-render" data-v="${esc(x.name)}" aria-pressed="${x.name === cur.name}">
-          ${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono">${esc(x.name)}</span><span class="muted">${ago(x.mtime)}</span></button>`).join('')}`;
+          ${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono" title="${esc(x.name)}">${esc(x.name)}</span>${state.up.sizes[x.name] ? `<span class="tag">${state.up.sizes[x.name]}</span>` : ''}<span class="muted">${ago(x.mtime)}</span></button>`).join('')}`;
   } else if (state.scene) {
     const i = state.sel, s = state.scene.shots[i];
     const pills = (list, key, cur, label = (v) => v) => list.map((v) =>
@@ -327,7 +328,8 @@ function upscaleCard(x) {
   const last = u.last && (u.last.name === x.name || u.last.from === x.name) ? u.last : null;
   const ended = last && last.ok ? `<div class="notice ok">${last.name === x.name ? 'Done' : 'Saved a 1080p copy'} in ${mins(last.seconds)}.${last.note ? ` ${esc(last.note)}` : ''}</div>`
     : last && last.error ? `<div class="notice err" role="alert">${esc(last.error)}</div>` : '';
-  if (i.big) return `<div class="card">${ended}<span class="muted" style="font-size:12px">This video is already 1080p or bigger (${i.w}×${i.h}).</span></div>`;
+  if (i.big) return `<div class="card">${head}${ended}<span style="font-size:12.5px;line-height:1.5">This one is already full size (${i.w}×${i.h}). Pick a video marked <b>480p</b> or <b>720p</b> in the list below, or add one.</span>
+    <button class="btn" data-a="add-video">Add a video…</button></div>`;
   if (!i.tool) return `<div class="card">${head}<span class="muted" style="font-size:12px;line-height:1.5">This uses Real-ESRGAN, a free program. Download it, unzip it, then show Shotline the folder.</span>
     ${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
     <div style="display:flex;gap:6px"><button class="btn small" data-a="up-get">Get it</button><button class="btn small" data-a="up-folder">Choose its folder…</button></div></div>`;
@@ -354,6 +356,13 @@ function upRunning(r) {
     <span class="muted mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</span>
     ${r.battery ? '<div class="notice warn">On battery this is several times slower. Plug in the charger.</div>' : ''}
     ${r.note ? `<div class="notice warn">${esc(r.note)}</div>` : ''}`;
+}
+async function loadSizes() { // only asks again when the list of videos changes
+  const u = state.up, key = state.exports.map((x) => `${x.name}|${x.mtime}`).join();
+  if (u.sizedFor === key) return;
+  u.sizedFor = key;
+  const s = await api.call('upscale:sizes').catch(() => null);
+  if (s && u.sizedFor === key) { u.sizes = s; if (state.tab === 'renders' && !(document.activeElement && document.activeElement.closest('.num'))) renderSide(); }
 }
 async function loadUpInfo(name) {
   const u = state.up;
@@ -1111,7 +1120,10 @@ async function smoke() {
       const finished = await waitFor(() => !state.up.running && state.up.last, 30000), res1 = state.up.last;
       const opened = finished && res1.ok && await waitFor(() => state.viewing === res1.name && $('renderVideo').videoHeight > 0, 8000), big = $('renderVideo');
       step('make it 1080p', { ran, res1, size: big && `${big.videoWidth}x${big.videoHeight}`, length: big && big.duration }, !!(ran && opened && Math.min(big.videoWidth, big.videoHeight) >= 1060 && Math.abs(big.duration - 0.5) < 0.1));
-      await sleep(500); await api.call('smoke:capture', 'ui-1080p-done');
+      const tags = await waitFor(() => [...document.querySelectorAll('.render-row .tag')].map((t) => t.textContent).includes('1080p'), 8000);
+      step('videos show their size, and a full-size one says so', { tags, sizes: state.up.sizes }, !!(tags && state.up.sizes[fakeName] === '480p' && await waitFor(() => document.querySelector('.card [data-a="add-video"]'), 5000)));
+      step('a long name keeps the side panel its width', $('side').offsetWidth, $('side').offsetWidth <= 300);
+      await sleep(300); await api.call('smoke:capture', 'ui-1080p-done');
     }
     // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
     state.pop = 'export'; renderAll();
