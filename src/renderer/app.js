@@ -41,7 +41,7 @@ const state = {
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
   board: { active: false, status: '', error: null, file: null },
   up: { info: {}, sizes: {}, sizedFor: '', part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null },
-  check: { characters: [], list: [], running: null, last: null, who: null, extra: 0, count: true, error: null }
+  check: { characters: [], list: [], running: null, last: null, who: new Set(), people: 0, error: null }
 };
 const shotInfoOn = () => state.settings.shotInfo !== false;
 
@@ -424,26 +424,26 @@ function useScene() { // the scene the video is on, as the part to sharpen
 const VERDICT = { good: 'Looks right', bad: 'Fix this', unsure: 'Look yourself' };
 function checkPanel() {
   const c = state.check, r = c.running, n = c.list.length, off = r ? 'disabled' : '';
-  const who = c.who || (c.who = new Set(c.characters.map((x) => x.id))), total = who.size + c.extra;
+  const who = c.who;
   const seen = c.list.filter((x) => x.result), bad = seen.filter((x) => x.result.verdict === 'bad').length, unsure = seen.filter((x) => x.result.verdict === 'unsure').length;
   const sum = !r && c.last && c.last.ok && seen.length ? `<div class="notice ${bad ? 'err' : unsure ? 'warn' : 'ok'}" role="status">${bad ? `<b>${bad} of ${seen.length}</b> ${bad === 1 ? 'needs' : 'need'} fixing before you animate ${bad === 1 ? 'it' : 'them'}.` : unsure ? `No mistakes found. ${unsure} ${unsure === 1 ? 'needs' : 'need'} your eye.` : 'No mistakes found.'} It can miss things, so give each one a quick look too.</div>` : '';
   const err = c.error || (c.last && c.last.error);
   const help = c.last && c.last.missing ? `<button class="btn small" data-a="chk-help" data-v="${c.last.missing}">${c.last.missing === 'model' ? 'See Qwen 3.8' : 'Get Ollama'}</button>` : c.last && c.last.busy ? '<button class="btn small" data-a="chk-start" data-v="anyway">Check anyway</button>' : '';
   return `<div class="card"><div style="display:flex;align-items:center;gap:8px"><b>Check my pictures</b><span class="tag">Free</span></div>
-      <span class="muted" style="font-size:12px;line-height:1.5">An AI on this computer looks for a wrong arm, extra people and wrong fingers, before you pay to animate.</span>
-      <div class="field"><span class="label">Who is in them?</span><div class="grid three">${c.characters.map((x) => `<button class="pill" data-a="chk-who" data-v="${x.id}" aria-pressed="${who.has(x.id)}" ${off}>${esc(x.name)}</button>`).join('')}</div></div>
-      <div class="field-row"><span class="label">Other people</span><div class="stepper">
-        <button data-a="chk-extra" data-v="-1" aria-label="Fewer other people" ${off}>−</button><span class="mono">${c.extra}</span><button data-a="chk-extra" data-v="1" aria-label="More other people" ${off}>+</button></div></div>
-      <label class="muted" style="display:flex;gap:7px;align-items:center;font-size:12px"><input type="checkbox" data-a="chk-count" ${c.count ? 'checked' : ''} ${off}>Every picture should show ${total === 1 ? '1 person' : `${total} people`}</label>
+      <span class="muted" style="font-size:12px;line-height:1.5">An AI on this computer looks at each picture for extra or missing body parts and people, before you pay to animate.</span>
+      <div class="field"><span class="label">Is Menace or Mara in all of them?</span><div class="grid three">${c.characters.map((x) => `<button class="pill" data-a="chk-who" data-v="${x.id}" aria-pressed="${who.has(x.id)}" ${off}>${who.has(x.id) ? '✓ ' : ''}${esc(x.name)}</button>`).join('')}</div>
+        <span class="muted" style="font-size:11.5px;line-height:1.45">${who.size ? `Also checks ${c.characters.filter((x) => who.has(x.id)).map((x) => ({ menace: "Menace's metal arm", mara: "Mara's right hand" }[x.id])).join(' and ')}.` : 'Tap a name to turn on their own rules. Leave both off for anyone else.'}</span></div>
+      <div class="field-row"><span class="label">People in each</span><div class="stepper">
+        <button data-a="chk-people" data-v="-1" aria-label="Fewer people" ${off}>−</button><span class="mono">${c.people || 'Any'}</span><button data-a="chk-people" data-v="1" aria-label="More people" ${off}>+</button></div></div>
       ${r ? `<div id="chkRun">${checkRunning(r)}</div><button class="btn" data-a="chk-cancel">Cancel</button>`
         : `<button class="btn ${n ? '' : 'primary'}" data-a="chk-choose">${n ? 'Add more pictures…' : 'Choose pictures…'}</button>
-      ${n ? `<button class="btn primary" data-a="chk-start" ${total ? '' : 'disabled title="Choose who is in the pictures first"'}>Check ${n === 1 ? 'this picture' : `these ${n} pictures`}</button>` : ''}`}
+      ${n ? `<button class="btn primary" data-a="chk-start" >Check ${n === 1 ? 'this picture' : `these ${n} pictures`}</button>` : ''}`}
       ${err ? `<div class="notice err" role="alert">${esc(err)}</div>${help}` : ''}</div>
     ${sum}
     ${n ? `<div class="section" style="display:flex;align-items:center">Pictures<span class="spacer"></span>${r ? '' : '<button class="btn small" data-a="chk-clear">Clear list</button>'}</div>` : ''}
     ${c.list.map((x) => { const v = x.result; return `<button class="chk-row ${v ? v.verdict : ''} ${state.viewing === `check:${x.id}` ? 'on' : ''}" data-a="chk-view" data-v="${x.id}">
       <img alt="" src="${x.thumb}"><span class="chk-text"><span class="name mono" title="${esc(x.name)}">${esc(x.name)}</span>
-      ${v ? `<b>${VERDICT[v.verdict]}</b>${v.bad.concat(v.notes).map((t) => `<span>${esc(t)}</span>`).join('')}` : `<span class="muted">${r ? 'Waiting' : 'Not checked yet'}</span>`}</span></button>`; }).join('')}`;
+      ${v ? `<b>${VERDICT[v.verdict]}</b>${v.shows ? `<span class="muted">${v.people} ${v.people === 1 ? 'person' : 'people'} · ${esc(v.shows)}</span>` : ''}${v.bad.concat(v.notes).map((t) => `<span>${esc(t)}</span>`).join('')}` : `<span class="muted">${r ? 'Waiting' : 'Not checked yet'}</span>`}</span></button>`; }).join('')}`;
 }
 function checkRunning(r) {
   const pct = Math.round(100 * r.done / Math.max(1, r.total));
@@ -747,11 +747,10 @@ document.addEventListener('click', async (ev) => {
     case 'make-board': makeStoryboard(); break;
     case 'cancel-export': exportCancel = true; break;
     case 'chk-who': { const w = state.check.who; if (w.has(v)) w.delete(v); else w.add(v); renderSide(); break; }
-    case 'chk-extra': state.check.extra = Math.max(0, Math.min(9, state.check.extra + +v)); renderSide(); break;
-    case 'chk-count': state.check.count = el.checked; break;
+    case 'chk-people': state.check.people = Math.max(0, Math.min(12, state.check.people + +v)); renderSide(); break;
     case 'chk-choose': api.call('check:choose'); break;
     case 'chk-clear': api.call('check:remove'); break;
-    case 'chk-start': { const c = state.check, r = await api.call('check:start', { who: [...c.who], people: c.count ? c.who.size + c.extra : 0, anyway: v === 'anyway' }); if (!r.ok && r.error) { c.error = r.error; renderSide(); } break; }
+    case 'chk-start': { const c = state.check, r = await api.call('check:start', { who: [...c.who], people: c.people, anyway: v === 'anyway' }); if (!r.ok && r.error) { c.error = r.error; renderSide(); } break; }
     case 'chk-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('check:cancel'); break;
     case 'chk-view': showPicture(+v); break;
     case 'chk-help': api.call('check:help', v); break;
@@ -1193,8 +1192,12 @@ async function smoke() {
     // Check my pictures, with a stand-in AI: one good picture, one with a wrong arm and an extra person, one answer that makes no sense.
     closeViewport();
     document.querySelector('[data-a="tab"][data-v="check"]').click();
-    await api.call('smoke:check', ['2 R 1 METAL L C 3 X', '3 L 1 METAL R C 5 X', '3 R 1 METAL L C X 5', 'I am not sure']);
+const whole = (n, legs, mistake) => `people=${n} arms=2 legs=${legs} fingers=5 shows=Two people in a street. mistake=${mistake}`;
+    await api.call('smoke:check', [whole(2, 2, 'none'), whole(3, 4, 'The man has two extra legs'), whole(3, 4, 'The man has two extra legs'), 'I am not sure', // nobody picked: the picture itself
+      whole(2, 2, 'none'), '2 RIGHT 1 METAL L FRONT 3 X', whole(2, 2, 'none'), '2 LEFT 1 METAL R FRONT 5 X', '2 RIGHT 1 METAL L FRONT X 5', whole(2, 3, 'none'), whole(2, 2, 'none'), '2 RIGHT 1 METAL L FRONT 3 X']);
     await waitFor(() => document.querySelector('[data-a="chk-start"]'), 5000);
+    step('nobody is picked to start with', state.check.who.size === 0 && !document.querySelector('[data-a="chk-who"][aria-pressed="true"]'));
+    for (let i = 0; i < 2; i++) document.querySelector('[data-a="chk-people"][data-v="1"]').click();
     document.querySelector('[data-a="chk-start"]').click();
     const asked = await waitFor(() => document.querySelector('[data-a="chk-start"][data-v="anyway"]'), 8000);
     step('asks before interrupting a chat', { asked, last: state.check.last }, !!(asked && state.check.list.every((x) => !x.result)));
@@ -1204,6 +1207,14 @@ async function smoke() {
     await waitFor(() => !state.check.running && state.check.last, 10000);
     const verdicts = state.check.list.map((x) => x.result && x.result.verdict).join(), found = state.check.list[1].result.bad;
     step('check pictures', { saw: !!saw, verdicts, found, last: state.check.last }, !!saw && verdicts === 'good,bad,unsure' && found.length === 3);
+    await api.call('smoke:capture', 'ui-check-any');
+    for (const id of ['menace', 'mara']) document.querySelector(`[data-a="chk-who"][data-v="${id}"]`).click();
+    const ticks = [...document.querySelectorAll('[data-a="chk-who"]')].map((x) => x.textContent).join();
+    document.querySelector('[data-a="chk-start"]').click(); await waitFor(() => document.querySelector('[data-a="chk-start"][data-v="anyway"]'), 8000);
+    document.querySelector('[data-a="chk-start"][data-v="anyway"]').click(); await waitFor(() => state.check.running, 3000);
+    await waitFor(() => !state.check.running && state.check.last, 12000);
+    const cast = state.check.list.map((x) => x.result);
+    step('Menace and Mara rules, when picked', { ticks, cast }, ticks === '✓ Menace,✓ Mara' && cast.map((x) => x.verdict).join() === 'good,bad,unsure' && cast[1].bad.length === 2);
     document.querySelectorAll('[data-a="chk-view"]')[1].click();
     const pic = await waitFor(() => $('checkPicture') && $('checkPicture').naturalWidth > 0, 5000); await sleep(300);
     step('a checked picture opens, and the panel keeps its width', { pic, width: $('side').offsetWidth }, !!pic && $('side').offsetWidth <= 300);

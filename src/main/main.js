@@ -502,7 +502,7 @@ ipcMain.handle('check:start', (_e, { who, people, anyway } = {}) => {
     host: SMOKE ? process.env.SHOTLINE_TEST_AI : undefined, who, people: people > 0 ? people : 0, anyway: !!anyway,
     pictures: chk.list.map((x) => ({ id: x.id, jpeg: (mirror) => jpegOf(x.file, 1024, mirror) })),
     onProgress: (p) => { chk.progress = { ...p, total: chk.list.length }; sendChk(); },
-    onResult: (id, r) => { const x = chk.list.find((y) => y.id === id); if (x) x.result = { verdict: r.verdict, bad: r.bad, notes: r.notes }; sendChk(); }
+    onResult: (id, r) => { const x = chk.list.find((y) => y.id === id); if (x) x.result = { verdict: r.verdict, bad: r.bad, notes: r.notes, people: r.people, shows: r.shows }; sendChk(); }
   });
   sendChk();
   chk.job.done.then((r) => { powerSaveBlocker.stop(awake); chk.job = null; chk.last = r; sendChk(); });

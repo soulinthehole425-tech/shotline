@@ -76,8 +76,9 @@ It only sharpens: it can't redraw a face or hand that came out wrong.
 
 ## Check my pictures
 
-**Check** tab, **Choose pictures…**. An AI on this computer looks at each one before you pay to animate it: is Menace's metal arm his right one,
-does Mara's right hand have only three digits, and is anyone there who shouldn't be. Click a result to see the picture big.
+**Check** tab, **Choose pictures…**. An AI on this computer looks at each one before you pay to animate it. It says what the picture shows and
+flags extra or missing heads, arms, legs and fingers, and too many people if you set **People in each**. Click a result to see the picture big.
+If Menace or Mara is in all of them, tap the name (a tick shows it's on) to check their own rules too: his metal arm is the right one, her right hand has only three digits.
 It needs [Ollama](https://ollama.com/download) and a picture-reading model: Shotline uses `qwen3.8:27b` (18 GB, the best in our tests), or `qwen4:35b` if that is the only one you have.
 If Ollama is closed, Shotline opens it and closes it again after. If an AI is already open in Ollama, Shotline asks before interrupting it. It can miss things, so look at each picture yourself too.
 Character rules live in `src/main/check.js`. The AI only reports what it sees; the code works out the character's own left and right.

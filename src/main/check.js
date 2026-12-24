@@ -1,5 +1,5 @@
-// Check my pictures: a free AI on this computer (Ollama) looks at each picture for the mistakes Kling makes most,
-// such as a metal arm on the wrong side, an extra person or too many fingers.
+// Check my pictures: a free AI on this computer (Ollama) looks at each picture for the mistakes Kling makes most, such as extra limbs
+// or people. If Menace or Mara is in it, a second set of questions checks their own rules, like which arm is metal.
 // The AI only says what it sees, in a few letters. Working out the character's own left and right is done here, because AIs get that wrong.
 const fs = require('fs');
 const http = require('http');
@@ -7,17 +7,18 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
 const HOST = 'http://127.0.0.1:11434';
-// Best first, from tests on Shotline's own pictures. Qwen 4 35B is about three times faster (9 seconds a picture on a 6 GB card)
-// but miscounts Mara's fingers and raised a false alarm, so Qwen 3.8 goes first.
+// Best first, from tests on Shotline's own pictures. Qwen 4 35B is nearly three times faster and let no mistake through either,
+// but Qwen 3.8 is surer of itself and asks for a second opinion less often.
 const MODELS = [/^qwen3\.8:27b$/, /^qwen3\.8:27b/, /^qwen4:35b/];
 const STALL_MS = 240000;
 const OTHER = { L: 'R', R: 'L' };
+const FACING = { FRONT: 'C', BACK: 'B', LEFT: 'L', RIGHT: 'R', ABOVE: 'T' }; // asked in whole words: with single letters the AIs mixed up front and back
 
 const CHARACTERS = {
   menace: {
     name: 'Menace', look: 'the man with short dark hair',
     ask: [
-      ['facing', "Which way is his body turned? C = we see his front. B = we see his back, even over his shoulder. L = side view, turned toward the left edge of the picture. R = side view, turned toward the right edge. T = we look straight down on him from above.", /^[CBLRT]$/],
+      ['facing', "Which way is his body turned? FRONT = we see his face or chest. BACK = we see his back, even over his shoulder. LEFT = side view, turned toward the left edge of the picture. RIGHT = side view, turned toward the right edge. ABOVE = the camera looks straight down on him.", /^(FRONT|BACK|LEFT|RIGHT|ABOVE)$/],
       ['metal', 'How many of his arms can you see that are robotic metal? 0, 1 or 2.', /^[0-2]$/],
       ['near', "One of his arms or shoulders is nearest to the camera. Is that one robotic metal, or bare human skin? METAL or SKIN. X if you can't tell.", /^(METAL|SKIN|X)$/],
       ['side', 'Is his metal arm on the left or right side of his body as we see it in the picture? L or R. X if none.', /^[LRX]$/]
@@ -36,7 +37,7 @@ const CHARACTERS = {
   mara: {
     name: 'Mara', look: 'the woman with dark braids',
     ask: [
-      ['facing', 'Which way is her body turned? C = we see her front. B = we see her back. L = side view, turned toward the left edge of the picture. R = side view, turned toward the right edge. T = we look straight down on her from above.', /^[CBLRT]$/],
+      ['facing', 'Which way is her body turned? FRONT = we see her face or chest. BACK = we see her back, even over her shoulder. LEFT = side view, turned toward the left edge of the picture. RIGHT = side view, turned toward the right edge. ABOVE = the camera looks straight down on her.', /^(FRONT|BACK|LEFT|RIGHT|ABOVE)$/],
       ['handL', 'Her hand nearer the LEFT edge of the picture: count its digits one by one, thumb included. X if it is hidden, blurry or a fist.', /^([0-9]|X)$/],
       ['handR', 'Her hand nearer the RIGHT edge of the picture: count its digits the same way. X if it is hidden, blurry or a fist.', /^([0-9]|X)$/]
     ],
@@ -65,11 +66,11 @@ function question(who) {
   return { text: lines.join('\n'), keys, format: { type: 'string', pattern } };
 }
 
-// The answer is one short line, "2 C 1 S L". Anything else counts as "couldn't tell", never as a pass.
+// The answer is one short line, "2 FRONT 1 METAL L". Anything else counts as "couldn't tell", never as a pass.
 function readAnswer(reply, keys) {
   const parts = String(reply).replace(/"/g, ' ').trim().toUpperCase().replace(/[,;]+/g, ' ').replace(/\b\d+[.:)]\s*/g, '').split(/\s+/);
   if (parts.length !== keys.length || parts.some((p, i) => !keys[i][1].test(p))) return null;
-  return Object.fromEntries(keys.map(([k], i) => [k, parts[i]]));
+  return Object.fromEntries(keys.map(([k], i) => [k, FACING[parts[i]] || parts[i]]));
 }
 
 // The same answers for the picture seen in a mirror.
@@ -80,16 +81,46 @@ function settle(one, two) {
   return { verdict: 'unsure', bad: [], notes: one.bad.map((t) => `Two looks disagreed on this: ${t}`).concat(one.notes) };
 }
 
-function judge(who, people, a) {
-  if (!a) return { verdict: 'unsure', bad: [], notes: ["The AI's answer didn't make sense. Have a look at this one yourself."] };
-  const bad = [], notes = [], count = +a.people;
-  if (people && count !== people) bad.push(`Counted ${count} ${count === 1 ? 'person' : 'people'}. You said ${people}.`);
+function judge(who, a) {
+  if (!a) return { verdict: 'unsure', bad: [], notes: ["The AI's answer about the characters didn't make sense. Have a look yourself."] };
+  const bad = [], notes = [];
   for (const id of who) {
     const c = CHARACTERS[id], r = c.judge(Object.fromEntries(c.ask.map(([k]) => [k, a[`${id}.${k}`]])));
     if (r.bad) bad.push(`${c.name}: ${r.bad}`);
     if (r.note) notes.push(`${c.name}: ${r.note}`);
   }
-  return { verdict: bad.length ? 'bad' : notes.length ? 'unsure' : 'good', bad, notes };
+  return { verdict: verdictOf(bad, notes), bad, notes };
+}
+const verdictOf = (bad, notes) => (bad.length ? 'bad' : notes.length ? 'unsure' : 'good');
+
+// The first look is at the picture itself, whoever is in it. The labels stay in the answer because without them the AI skims,
+// and there is no example answer because it copies the example.
+const PICTURE = {
+  text: `Look at this picture closely, as an artist checking it for drawing mistakes. Trust what you see, not what you expect.
+people = how many people or creatures are there, counting anyone lying down or partly hidden.
+arms = the most arms any one person has, counted one by one, metal ones too. 0 if none show.
+legs = the most legs any one person has, counted one by one. 0 if none show.
+fingers = the most fingers on any one clearly visible hand, thumb included. 0 if no hand is clear.
+shows = what the picture shows, in 10 words or fewer.
+mistake = the clearest body mistake: an extra, missing or merged head, arm, hand or leg, and on whom, in 10 words or fewer. none if every body looks right. Cropping, blur, gloves, armour, robot parts and magic are not mistakes.
+Answer all six in this order on one line, like people=... arms=...`,
+  format: { type: 'string', pattern: "^people=[0-9]{1,2} arms=[0-9]{1,2} legs=[0-9]{1,2} fingers=[0-9]{1,2} shows=[A-Z][A-Za-z ,'-]{8,80}\\. mistake=(none|[A-Z][A-Za-z0-9 ,'-]{8,90})$" }
+};
+// A remark that ran out of room ends at its last comma instead of mid-sentence.
+const tidyEnd = (t) => { t = t.trim().replace(/\.$/, ''); return t.length > 80 && t.includes(',') ? t.slice(0, t.lastIndexOf(',')) : t; };
+function readPicture(reply) {
+  const m = /people=(\d+) arms=(\d+) legs=(\d+) fingers=(\d+) shows=(.+?)\.? mistake=(.+?)"?\s*$/s.exec(String(reply));
+  return m && { people: +m[1], arms: +m[2], legs: +m[3], fingers: +m[4], shows: m[5].trim(), mistake: /^none\b/i.test(m[6]) ? null : tidyEnd(m[6]) };
+}
+function judgePicture(people, a) {
+  if (!a) return { verdict: 'unsure', bad: [], notes: ["The AI's answer didn't make sense. Have a look at this one yourself."] };
+  const bad = [];
+  if (people && a.people !== people) bad.push(`Counted ${a.people} ${a.people === 1 ? 'person' : 'people'}. You said ${people}.`);
+  if (a.arms > 2) bad.push(`Someone looks like they have ${a.arms} arms.`);
+  if (a.legs > 2) bad.push(`Someone looks like they have ${a.legs} legs.`);
+  if (a.fingers > 5) bad.push(`One hand looks like it has ${a.fingers} fingers.`);
+  if (a.mistake) bad.push(`The AI says: ${a.mistake}.`);
+  return { verdict: verdictOf(bad, []), bad, notes: [] };
 }
 
 function call(host, route, body, { signal, timeout = STALL_MS } = {}) {
@@ -163,10 +194,12 @@ function start({ host = HOST, pictures, who, people, anyway, onProgress, onResul
         const pace = times.length > 1 ? times.slice(1).reduce((s, x) => s + x, 0) / (times.length - 1) : null; // the first one includes loading the AI
         onProgress({ stage: i ? 'Checking' : 'Loading the AI and checking', done: i, model, left: pace ? pace * (pictures.length - i) : null });
         const t = Date.now();
-        const look = async (mirror) => { const r = await call(host, '/api/chat', { model, stream: false, think: false, keep_alive: '5m', format: q.format, options: { temperature: 0, num_predict: 40, num_ctx: 2048 }, messages: [{ role: 'user', content: q.text, images: [await pictures[i].jpeg(mirror)] }] }, { signal: stop.signal });
-          const a = readAnswer(r.message && r.message.content, q.keys); return { ...judge(who, people, mirror ? mirrored(a) : a), saw: a }; };
-        let found = await look(false);
-        if (found.verdict === 'bad') found = { ...settle(found, await look(true)), saw: found.saw };
+        const say = async (text, format, mirror) => { const r = await call(host, '/api/chat', { model, stream: false, think: false, keep_alive: '5m', format, options: { temperature: 0, num_predict: 110, num_ctx: 2048 }, messages: [{ role: 'user', content: text, images: [await pictures[i].jpeg(mirror)] }] }, { signal: stop.signal }); return r.message && r.message.content; };
+        const twice = async (look) => { const one = await look(false); return one.verdict === 'bad' ? { ...settle(one, await look(true)), saw: one.saw } : one; };
+        const whole = await twice(async (mirror) => { const a = readPicture(await say(PICTURE.text, PICTURE.format, mirror)); return { ...judgePicture(people, a), saw: a }; });
+        const cast = who.length ? await twice(async (mirror) => { const a = readAnswer(await say(q.text, q.format, mirror), q.keys); return { ...judge(who, mirror ? mirrored(a) : a), saw: a }; }) : null;
+        const bad = whole.bad.concat(cast ? cast.bad : []), notes = whole.notes.concat(cast ? cast.notes : []);
+        const found = { verdict: verdictOf(bad, notes), bad, notes, people: whole.saw && whole.saw.people, shows: whole.saw && whole.saw.shows, saw: cast && cast.saw, whole: whole.saw };
         times.push((Date.now() - t) / 1000);
         onResult(pictures[i].id, found);
       }
@@ -180,4 +213,4 @@ function start({ host = HOST, pictures, who, people, anyway, onProgress, onResul
   return { done, cancel: () => stop.abort(), quit: () => { stop.abort(); if (link && link.ok) link.stop(); } }; // quit: the app is closing, so don't wait
 }
 
-module.exports = { CHARACTERS, question, readAnswer, judge, mirrored, settle, start };
+module.exports = { CHARACTERS, question, readAnswer, readPicture, judge, judgePicture, mirrored, settle, start };
