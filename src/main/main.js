@@ -9,6 +9,7 @@ const { Readable } = require('stream');
 const { parseScene, describeChanges, patchText, appendShot, deleteShot } = require('./scene');
 const { scenesOf, saveScenes } = require('./render-scenes');
 const upscale = require('./upscale');
+const check = require('./check');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
@@ -419,6 +420,7 @@ ipcMain.handle('upscale:info', async (_e, name) => {
 ipcMain.handle('upscale:start', (_e, { name, from, to } = {}) => {
   const x = videoNamed(name), tool = upTool();
   if (up) return { ok: false, error: 'A video is already being made 1080p.' };
+  if (chk.job) return { ok: false, error: 'Wait for the picture check to finish first. Both need the graphics card.' };
   if (job) return { ok: false, error: 'Wait for the export to finish first.' };
   if (!x) return { ok: false, error: "That video isn't in the Renders folder any more." };
   if (!tool) return { ok: false, error: 'Shotline needs the free Real-ESRGAN program for this.' };
@@ -456,6 +458,57 @@ ipcMain.handle('upscale:folder', async (_e, what) => {
   saveSettings({ upscalerDir: r.filePaths[0] });
   return { ok: true };
 });
+// ---------- Check my pictures ----------
+const chk = { list: [], job: null, progress: null, last: null, next: 1 };
+const chkState = () => ({ characters: Object.entries(check.CHARACTERS).map(([id, c]) => ({ id, name: c.name })), list: chk.list.map(({ id, name, thumb, result }) => ({ id, name, thumb, result })), running: chk.job ? chk.progress : null, last: chk.last });
+const sendChk = () => send('check:update', chkState());
+async function jpegOf(file, width, mirror) { // never enlarges, and reads PNG, JPG and WebP alike
+  const { out } = await upscale.run(ffmpegPath(), ['-v', 'error', '-nostdin', '-i', file, '-frames:v', '1', '-vf', `scale='min(${width},iw)':-2${mirror ? ',hflip' : ''}`, '-q:v', '2', '-f', 'image2pipe', '-c:v', 'mjpeg', '-'], { binary: true });
+  if (!out.length) throw new Error(`${path.basename(file)} can't be read as a picture.`);
+  return out.toString('base64');
+}
+async function addPictures(files) {
+  const failed = [];
+  const fresh = await Promise.all(files.filter((f) => !chk.list.some((x) => x.file === f)).map(async (file) => {
+    try { return { file, name: path.basename(file), thumb: `data:image/jpeg;base64,${await jpegOf(file, 200)}`, result: null }; } catch { failed.push(path.basename(file)); return null; }
+  }));
+  for (const x of fresh) if (x) chk.list.push({ id: chk.next++, ...x });
+  chk.last = failed.length ? { ok: false, error: `Couldn't read ${failed.join(', ')}.` } : null;
+  sendChk();
+}
+ipcMain.handle('check:get', () => chkState());
+ipcMain.handle('check:choose', async () => {
+  if (chk.job) return;
+  const r = await dialog.showOpenDialog(win, { title: 'Choose pictures to check', defaultPath: settings.checkDir || app.getPath('downloads'), filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }], properties: ['openFile', 'multiSelections'] });
+  if (r.canceled || !r.filePaths.length) return;
+  saveSettings({ checkDir: path.dirname(r.filePaths[0]) });
+  await addPictures(r.filePaths);
+});
+ipcMain.handle('check:remove', (_e, id) => { if (chk.job) return; chk.list = id ? chk.list.filter((x) => x.id !== id) : []; chk.last = null; sendChk(); });
+ipcMain.handle('check:picture', async (_e, id) => {
+  const x = chk.list.find((y) => y.id === id);
+  try { return x ? `data:image/jpeg;base64,${await jpegOf(x.file, 1920)}` : null; } catch { return null; }
+});
+ipcMain.handle('check:help', (_e, what) => { shell.openExternal(what === 'model' ? 'https://ollama.com/library/qwen3.8' : 'https://ollama.com/download'); });
+ipcMain.handle('check:start', (_e, { who, people, anyway } = {}) => {
+  who = (who || []).filter((w) => check.CHARACTERS[w]);
+  if (chk.job || !chk.list.length) return { ok: false };
+  if (up) return { ok: false, error: 'Wait for the video being made 1080p first. Both need the graphics card.' };
+  if (job) return { ok: false, error: 'Wait for the export to finish first.' };
+  const awake = powerSaveBlocker.start('prevent-app-suspension');
+  chk.last = null; chk.progress = { stage: 'Opening the AI', done: 0, total: chk.list.length };
+  for (const x of chk.list) x.result = null;
+  chk.job = check.start({
+    host: SMOKE ? process.env.SHOTLINE_TEST_AI : undefined, who, people: people > 0 ? people : 0, anyway: !!anyway,
+    pictures: chk.list.map((x) => ({ id: x.id, jpeg: (mirror) => jpegOf(x.file, 1024, mirror) })),
+    onProgress: (p) => { chk.progress = { ...p, total: chk.list.length }; sendChk(); },
+    onResult: (id, r) => { const x = chk.list.find((y) => y.id === id); if (x) x.result = { verdict: r.verdict, bad: r.bad, notes: r.notes }; sendChk(); }
+  });
+  sendChk();
+  chk.job.done.then((r) => { powerSaveBlocker.stop(awake); chk.job = null; chk.last = r; sendChk(); });
+  return { ok: true };
+});
+ipcMain.handle('check:cancel', () => { if (chk.job) chk.job.cancel(); });
 // Bring a video from anywhere (a Kling download, say) into Renders. The original stays where it is.
 ipcMain.handle('video:add', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Add a video to Renders', defaultPath: app.getPath('downloads'), filters: [{ name: 'MP4 videos', extensions: ['mp4'] }], properties: ['openFile'] });
@@ -469,7 +522,7 @@ ipcMain.handle('video:add', async () => {
   try { await fs.promises.copyFile(src, part); fs.renameSync(part, path.join(dir, name)); return { ok: true, name, exports: listExports() }; }
   catch (e) { fs.rm(part, { force: true }, () => {}); return { ok: false, error: `Couldn't add the video: ${e.message}` }; }
 });
-app.on('before-quit', () => { if (up) up.job.cancel(); });
+app.on('before-quit', () => { if (up) up.job.cancel(); if (chk.job) chk.job.quit(); });
 
 // ---------- Smoke test (npm run smoke) ----------
 ipcMain.handle('smoke:capture', async (_e, name) => {
@@ -496,6 +549,19 @@ ipcMain.handle('smoke:fakeRender', () => {
   // A different shape from the film, so the test sees whether the preview follows the video.
   require('child_process').execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-i', path.join(ROOT, 'smoke-output', 'smoke.mp4'), '-vf', 'crop=trunc(ih*16/9/2)*2:ih', path.join(rendersDir(), name)]);
   return name;
+});
+ipcMain.handle('smoke:check', async (_e, replies) => { // a stand-in AI with set answers, so the test needs no 18 GB download
+  if (!SMOKE) return;
+  const srv = require('http').createServer((q, r) => { q.resume(); q.on('end', () => {
+    const body = q.url === '/api/tags' ? { models: [{ name: 'qwen3.8:27b' }] } : q.url === '/api/chat' ? { message: { content: replies.shift() } } : q.url === '/api/ps' ? { models: [{ name: 'someone-chatting' }] } : { version: 'test' };
+    setTimeout(() => { r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(body)); }, q.url === '/api/chat' ? 250 : 0);
+  }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  srv.unref(); process.env.SHOTLINE_TEST_AI = `http://127.0.0.1:${srv.address().port}`;
+  const dir = path.join(ROOT, 'smoke-output', 'check'); fs.mkdirSync(dir, { recursive: true });
+  const files = ['red', 'green', 'blue'].map((c) => path.join(dir, `a rather long picture name, shot ${c}.png`));
+  files.forEach((f, i) => require('child_process').execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=s=640x360:n=1,hue=h=${i * 90}`, '-frames:v', '1', f]));
+  await addPictures(files);
 });
 ipcMain.handle('smoke:touchScene', () => {
   // Simulate an AI edit: change the lens of shot 2 from outside the app.

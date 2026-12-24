@@ -40,7 +40,8 @@ const state = {
   newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
   board: { active: false, status: '', error: null, file: null },
-  up: { info: {}, sizes: {}, sizedFor: '', part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null }
+  up: { info: {}, sizes: {}, sizedFor: '', part: false, from: 0, to: 0, forName: null, running: null, last: null, sampling: false, error: null },
+  check: { characters: [], list: [], running: null, last: null, who: null, extra: 0, count: true, error: null }
 };
 const shotInfoOn = () => state.settings.shotInfo !== false;
 
@@ -58,7 +59,7 @@ const tc = (sec) => { const s = Math.floor(sec + 1e-6), fps = state.scene ? stat
 const ago = (ms) => { if (!ms) return 'waiting'; const s = Math.round((Date.now() - ms) / 1000); if (s < 5) return 'just now'; if (s < 60) return `${s}s ago`; const m = Math.round(s / 60); if (m < 60) return `${m} min ago`; return `${Math.round(m / 60)} h ago`; };
 
 // The big preview takes the shape of what it shows: the open video, or else the film.
-const viewAspect = () => { const v = state.viewing && $('renderVideo'); return v && v.videoWidth ? v.videoWidth / v.videoHeight : aspect(); };
+const viewAspect = () => { const v = state.viewing && $('renderVideo'), p = state.viewing && $('checkPicture'); return v && v.videoWidth ? v.videoWidth / v.videoHeight : p && p.naturalWidth ? p.naturalWidth / p.naturalHeight : aspect(); };
 function layoutViewport() {
   const wrap = $('viewportWrap'), cs = getComputedStyle(wrap);
   const aw = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
@@ -255,7 +256,8 @@ function renderSide() {
   const tabs = `<div class="seg wide" role="tablist" aria-label="Side panel">
     <button role="tab" data-a="tab" data-v="changes" aria-selected="${state.tab === 'changes'}">Changes</button>
     <button role="tab" data-a="tab" data-v="shot" aria-selected="${state.tab === 'shot'}">Shot</button>
-    <button role="tab" data-a="tab" data-v="renders" aria-selected="${state.tab === 'renders'}">Renders${Date.now() < state.newRenderUntil ? '<span class="new-dot" aria-label="new"></span>' : state.exports.length ? ` <span class="muted">${state.exports.length}</span>` : ''}</button></div>`;
+    <button role="tab" data-a="tab" data-v="renders" aria-selected="${state.tab === 'renders'}">Renders${Date.now() < state.newRenderUntil ? '<span class="new-dot" aria-label="new"></span>' : state.exports.length ? ` <span class="muted">${state.exports.length}</span>` : ''}</button>
+    <button role="tab" data-a="tab" data-v="check" aria-selected="${state.tab === 'check'}">Check</button></div>`;
   let body = '';
   if (state.tab === 'changes') {
     const fresh = Date.now() < state.flashUntil ? state.freshId : null;
@@ -285,6 +287,8 @@ function renderSide() {
         <div class="section" style="display:flex;align-items:center">All renders<span class="spacer"></span><button class="btn small" data-a="add-video" title="Copy a video from your computer into Renders">Add a video…</button></div>
         ${list.map((x) => `<button class="render-row ${x.name === cur.name ? 'on' : ''} ${x.name === state.viewing ? 'viewing' : ''} ${x.name === state.newRender && Date.now() < state.newRenderUntil ? 'fresh' : ''}" data-a="play-render" data-v="${esc(x.name)}" aria-pressed="${x.name === cur.name}">
           ${x.kind === 'storyboard' ? ICON.grid : ICON.film}<span class="name mono" title="${esc(x.name)}">${esc(x.name)}</span>${state.up.sizes[x.name] ? `<span class="tag">${state.up.sizes[x.name]}</span>` : ''}<span class="muted">${ago(x.mtime)}</span></button>`).join('')}`;
+  } else if (state.tab === 'check') {
+    body = checkPanel();
   } else if (state.scene) {
     const i = state.sel, s = state.scene.shots[i];
     const pills = (list, key, cur, label = (v) => v) => list.map((v) =>
@@ -416,6 +420,58 @@ function useScene() { // the scene the video is on, as the part to sharpen
   else { u.from = 0; u.to = Math.min(5, Math.floor(i.duration * 100) / 100); }
 }
 
+// ---------- Check my pictures ----------
+const VERDICT = { good: 'Looks right', bad: 'Fix this', unsure: 'Look yourself' };
+function checkPanel() {
+  const c = state.check, r = c.running, n = c.list.length, off = r ? 'disabled' : '';
+  const who = c.who || (c.who = new Set(c.characters.map((x) => x.id))), total = who.size + c.extra;
+  const seen = c.list.filter((x) => x.result), bad = seen.filter((x) => x.result.verdict === 'bad').length, unsure = seen.filter((x) => x.result.verdict === 'unsure').length;
+  const sum = !r && c.last && c.last.ok && seen.length ? `<div class="notice ${bad ? 'err' : unsure ? 'warn' : 'ok'}" role="status">${bad ? `<b>${bad} of ${seen.length}</b> ${bad === 1 ? 'needs' : 'need'} fixing before you animate ${bad === 1 ? 'it' : 'them'}.` : unsure ? `No mistakes found. ${unsure} ${unsure === 1 ? 'needs' : 'need'} your eye.` : 'No mistakes found.'} It can miss things, so give each one a quick look too.</div>` : '';
+  const err = c.error || (c.last && c.last.error);
+  const help = c.last && c.last.missing ? `<button class="btn small" data-a="chk-help" data-v="${c.last.missing}">${c.last.missing === 'model' ? 'See Qwen 3.8' : 'Get Ollama'}</button>` : c.last && c.last.busy ? '<button class="btn small" data-a="chk-start" data-v="anyway">Check anyway</button>' : '';
+  return `<div class="card"><div style="display:flex;align-items:center;gap:8px"><b>Check my pictures</b><span class="tag">Free</span></div>
+      <span class="muted" style="font-size:12px;line-height:1.5">An AI on this computer looks for a wrong arm, extra people and wrong fingers, before you pay to animate.</span>
+      <div class="field"><span class="label">Who is in them?</span><div class="grid three">${c.characters.map((x) => `<button class="pill" data-a="chk-who" data-v="${x.id}" aria-pressed="${who.has(x.id)}" ${off}>${esc(x.name)}</button>`).join('')}</div></div>
+      <div class="field-row"><span class="label">Other people</span><div class="stepper">
+        <button data-a="chk-extra" data-v="-1" aria-label="Fewer other people" ${off}>−</button><span class="mono">${c.extra}</span><button data-a="chk-extra" data-v="1" aria-label="More other people" ${off}>+</button></div></div>
+      <label class="muted" style="display:flex;gap:7px;align-items:center;font-size:12px"><input type="checkbox" data-a="chk-count" ${c.count ? 'checked' : ''} ${off}>Every picture should show ${total === 1 ? '1 person' : `${total} people`}</label>
+      ${r ? `<div id="chkRun">${checkRunning(r)}</div><button class="btn" data-a="chk-cancel">Cancel</button>`
+        : `<button class="btn ${n ? '' : 'primary'}" data-a="chk-choose">${n ? 'Add more pictures…' : 'Choose pictures…'}</button>
+      ${n ? `<button class="btn primary" data-a="chk-start" ${total ? '' : 'disabled title="Choose who is in the pictures first"'}>Check ${n === 1 ? 'this picture' : `these ${n} pictures`}</button>` : ''}`}
+      ${err ? `<div class="notice err" role="alert">${esc(err)}</div>${help}` : ''}</div>
+    ${sum}
+    ${n ? `<div class="section" style="display:flex;align-items:center">Pictures<span class="spacer"></span>${r ? '' : '<button class="btn small" data-a="chk-clear">Clear list</button>'}</div>` : ''}
+    ${c.list.map((x) => { const v = x.result; return `<button class="chk-row ${v ? v.verdict : ''} ${state.viewing === `check:${x.id}` ? 'on' : ''}" data-a="chk-view" data-v="${x.id}">
+      <img alt="" src="${x.thumb}"><span class="chk-text"><span class="name mono" title="${esc(x.name)}">${esc(x.name)}</span>
+      ${v ? `<b>${VERDICT[v.verdict]}</b>${v.bad.concat(v.notes).map((t) => `<span>${esc(t)}</span>`).join('')}` : `<span class="muted">${r ? 'Waiting' : 'Not checked yet'}</span>`}</span></button>`; }).join('')}`;
+}
+function checkRunning(r) {
+  const pct = Math.round(100 * r.done / Math.max(1, r.total));
+  return `<div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(r.stage)} · ${Math.min(r.done + 1, r.total)} of ${r.total}</span><b class="mono">${pct}%</b></div>
+    <div class="bar" role="progressbar" aria-label="Check my pictures" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>
+    <span class="muted" style="font-size:11.5px">${r.left != null ? `About ${mins(r.left)} left` : 'The first picture takes longest.'}${r.model ? ` · ${esc(r.model.split(':')[0].replace(/^qwen/, 'Qwen '))}` : ''}</span>`;
+}
+function receiveCheck(d) {
+  const c = state.check, box = $('side').querySelector('.side-body'), top = box ? box.scrollTop : 0;
+  Object.assign(c, d); c.error = null;
+  if (state.viewing && state.viewing.startsWith('check:') && !c.list.some((x) => `check:${x.id}` === state.viewing)) closeViewport();
+  if (state.tab === 'check') { renderSide(); const b = $('side').querySelector('.side-body'); if (b) b.scrollTop = top; }
+}
+api.onCheck(receiveCheck);
+api.call('check:get').then(receiveCheck).catch(() => {});
+async function showPicture(id) {
+  const x = state.check.list.find((y) => y.id === id), key = `check:${id}`;
+  if (!x) return;
+  const src = await api.call('check:picture', id);
+  if (!src) { state.check.error = `${x.name} can't be opened. It may have been moved.`; return renderSide(); }
+  closeViewport();
+  state.viewing = key; state.playing = false; state.video = null; state.boardOf = null;
+  $('renderView').innerHTML = `<img id="checkPicture" alt="${esc(x.name)}" src="${src}"><div class="rv-bar"><span class="rv-name mono">${esc(x.name)}</span><button class="rv-back" data-a="close-view">Back to live preview</button></div>`;
+  $('renderView').hidden = false; $('viewChip').hidden = true;
+  $('checkPicture').addEventListener('load', layoutViewport);
+  renderTransport(); renderTimeline(); renderSide();
+}
+
 const renderUrl = (x) => `app://shotline/__exports/${encodeURIComponent(x.kind === 'storyboard' ? x.preview || '' : x.name)}?v=${Math.round(x.mtime)}`;
 // A render opened from the Renders list plays (or a storyboard shows) in the big preview, over the live view.
 function showInViewport(name, autoplay = true) {
@@ -454,7 +510,7 @@ function closeViewport() {
   $('viewChip').hidden = false;
   layoutViewport();
   renderTransport(); renderTimeline();
-  if (state.tab === 'renders') renderSide();
+  if (state.tab === 'renders' || state.tab === 'check') renderSide();
 }
 
 function renderNotices() {
@@ -690,6 +746,15 @@ document.addEventListener('click', async (ev) => {
     case 'shot-info': state.settings = await api.call('settings:set', { shotInfo: el.checked }); renderPopover(); break;
     case 'make-board': makeStoryboard(); break;
     case 'cancel-export': exportCancel = true; break;
+    case 'chk-who': { const w = state.check.who; if (w.has(v)) w.delete(v); else w.add(v); renderSide(); break; }
+    case 'chk-extra': state.check.extra = Math.max(0, Math.min(9, state.check.extra + +v)); renderSide(); break;
+    case 'chk-count': state.check.count = el.checked; break;
+    case 'chk-choose': api.call('check:choose'); break;
+    case 'chk-clear': api.call('check:remove'); break;
+    case 'chk-start': { const c = state.check, r = await api.call('check:start', { who: [...c.who], people: c.count ? c.who.size + c.extra : 0, anyway: v === 'anyway' }); if (!r.ok && r.error) { c.error = r.error; renderSide(); } break; }
+    case 'chk-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('check:cancel'); break;
+    case 'chk-view': showPicture(+v); break;
+    case 'chk-help': api.call('check:help', v); break;
     case 'up-start': startUpscale(); break;
     case 'up-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('upscale:cancel'); break;
     case 'up-sample': sampleUpscale(); break;
@@ -1125,6 +1190,26 @@ async function smoke() {
       step('a long name keeps the side panel its width', $('side').offsetWidth, $('side').offsetWidth <= 300);
       await sleep(300); await api.call('smoke:capture', 'ui-1080p-done');
     }
+    // Check my pictures, with a stand-in AI: one good picture, one with a wrong arm and an extra person, one answer that makes no sense.
+    closeViewport();
+    document.querySelector('[data-a="tab"][data-v="check"]').click();
+    await api.call('smoke:check', ['2 R 1 METAL L C 3 X', '3 L 1 METAL R C 5 X', '3 R 1 METAL L C X 5', 'I am not sure']);
+    await waitFor(() => document.querySelector('[data-a="chk-start"]'), 5000);
+    document.querySelector('[data-a="chk-start"]').click();
+    const asked = await waitFor(() => document.querySelector('[data-a="chk-start"][data-v="anyway"]'), 8000);
+    step('asks before interrupting a chat', { asked, last: state.check.last }, !!(asked && state.check.list.every((x) => !x.result)));
+    document.querySelector('[data-a="chk-start"][data-v="anyway"]').click();
+    const saw = await waitFor(() => $('chkRun') && state.check.running && state.check.running.done > 0, 8000);
+    await api.call('smoke:capture', 'ui-check-running');
+    await waitFor(() => !state.check.running && state.check.last, 10000);
+    const verdicts = state.check.list.map((x) => x.result && x.result.verdict).join(), found = state.check.list[1].result.bad;
+    step('check pictures', { saw: !!saw, verdicts, found, last: state.check.last }, !!saw && verdicts === 'good,bad,unsure' && found.length === 3);
+    document.querySelectorAll('[data-a="chk-view"]')[1].click();
+    const pic = await waitFor(() => $('checkPicture') && $('checkPicture').naturalWidth > 0, 5000); await sleep(300);
+    step('a checked picture opens, and the panel keeps its width', { pic, width: $('side').offsetWidth }, !!pic && $('side').offsetWidth <= 300);
+    await api.call('smoke:capture', 'ui-check-done');
+    document.querySelector('[data-a="chk-clear"]').click();
+    step('clearing the list closes the picture', await waitFor(() => !state.check.list.length && !state.viewing, 5000));
     // Storyboard sheet: PDF + PNG saved, listed, and shown in the Renders tab.
     state.pop = 'export'; renderAll();
     const sb = await makeStoryboard();

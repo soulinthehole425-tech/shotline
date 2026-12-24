@@ -74,6 +74,14 @@ It uses the best graphics card it finds and moves to the next one if that card s
 It needs [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) unzipped in `Tools/Real-ESRGAN` beside the `Renders` folder, or in any folder you choose in the app.
 It only sharpens: it can't redraw a face or hand that came out wrong.
 
+## Check my pictures
+
+**Check** tab, **Choose pictures…**. An AI on this computer looks at each one before you pay to animate it: is Menace's metal arm his right one,
+does Mara's right hand have only three digits, and is anyone there who shouldn't be. Click a result to see the picture big.
+It needs [Ollama](https://ollama.com/download) and a picture-reading model: Shotline uses `qwen3.8:27b` (18 GB, the best in our tests), or `qwen4:35b` if that is the only one you have.
+If Ollama is closed, Shotline opens it and closes it again after. If an AI is already open in Ollama, Shotline asks before interrupting it. It can miss things, so look at each picture yourself too.
+Character rules live in `src/main/check.js`. The AI only reports what it sees; the code works out the character's own left and right.
+
 Not yet: Kling enhancement, audio tracks.
 
 ## Self-test

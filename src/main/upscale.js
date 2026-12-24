@@ -227,4 +227,4 @@ function start({ ffmpeg, tool, file, out, from = 0, length = 0, onProgress = () 
   return job;
 }
 
-module.exports = { findTool, probe, plan, sample, start, readCards };
+module.exports = { run, findTool, probe, plan, sample, start, readCards };

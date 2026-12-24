@@ -202,3 +202,13 @@ svg { flex: none; }
 .player-meta b { overflow-wrap: anywhere; }
 .render-row .tag { flex: none; }
 .render-row .muted { white-space: nowrap; }
+.chk-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; line-height: 1.45; text-align: left; cursor: pointer; }
+.chk-row:hover, .chk-row.on { border-color: var(--text); }
+.chk-row img { width: 76px; flex: none; border-radius: 5px; }
+.chk-row.bad { background: var(--err-bg); border-color: var(--err-bd); }
+.chk-row.bad b { color: var(--err-text); }
+.chk-row.unsure { background: var(--warn-bg); border-color: var(--warn-bd); }
+.chk-row.unsure b { color: var(--warn-text); }
+.chk-row.on { border-color: var(--text); }
+.chk-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.chk-text .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
