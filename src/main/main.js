@@ -33,13 +33,11 @@ function seedProjects() {
   try { names = fs.readdirSync(from, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return; }
   for (const name of names) {
     const to = path.join(projectsDir(), name);
-    if (fs.existsSync(to)) continue; // never overwrite a film you've edited
     try {
-      fs.mkdirSync(to, { recursive: true });
-      for (const f of fs.readdirSync(path.join(from, name))) {
-        const src = path.join(from, name, f);
-        if (fs.statSync(src).isFile()) fs.copyFileSync(src, path.join(to, f));
-      }
+      if (!fs.existsSync(to)) { fs.cpSync(path.join(from, name), to, { recursive: true }); continue; }
+      // Never overwrite a film you've edited; only add the 3D models that older installers left out.
+      const models = path.join(from, name, 'models');
+      if (fs.existsSync(models) && !fs.existsSync(path.join(to, 'models'))) fs.cpSync(models, path.join(to, 'models'), { recursive: true });
     } catch { /* leave it; the app falls back to another film */ }
   }
   refreshGuides(from);
@@ -100,7 +98,7 @@ function readScene(initial) {
   let text;
   try { text = fs.readFileSync(project.file, 'utf8'); } catch (e) { send('scene:update', { errors: [`Can't read scene.yaml: ${e.message}`] }); return; }
   if (!initial && text === project.text) return;
-  const prevText = project.text, prevScene = project.scene;
+  const prevText = project.goodText, prevScene = project.scene; // undo goes back to a version that worked, never to a broken one
   const { scene, errors, warnings } = parseScene(text);
   if (scene) linkModels(scene.objects, warnings);
   const fromApp = project.lastAppWrite !== null && text === project.lastAppWrite;
@@ -112,7 +110,7 @@ function readScene(initial) {
       const source = fromApp ? (project.pendingLabel || 'Shotline') : 'AI or editor';
       entry = addHistory(source, describeChanges(prevScene, scene), prevText);
     }
-    project.scene = scene;
+    project.scene = scene; project.goodText = text;
   }
   project.pendingLabel = null;
   send('scene:update', { scene: project.scene, errors, warnings, history: publicHistory(), changedAt: Date.now(), fresh: entry ? entry.id : null, file: project.file });
@@ -137,7 +135,7 @@ function openProject(dir) {
   clearTimeout(project.timer); clearTimeout(project.exportTimer); // nothing left over from the previous film
   if (project.watcher) project.watcher.close();
   if (project.exportWatcher) { project.exportWatcher.close(); project.exportWatcher = null; }
-  Object.assign(project, { dir, file, text: '', scene: null, history: [], lastAppWrite: null });
+  Object.assign(project, { dir, file, text: '', goodText: null, scene: null, history: [], lastAppWrite: null });
   readScene(true);
   project.watcher = fs.watch(dir, (evt, name) => {
     if (name && name.toLowerCase() !== 'scene.yaml') return;
@@ -169,19 +167,29 @@ function nextExportPath(film, kind = '', ext = 'mp4') {
   const dir = rendersDir();
   fs.mkdirSync(dir, { recursive: true });
   const base = slugOf(film) + kind;
-  let n = 1;
-  while (fs.existsSync(path.join(dir, `${base}_v${n}.${ext}`))) n++;
-  return path.join(dir, `${base}_v${n}.${ext}`);
+  return freeName(dir, base, ext);
+}
+// The next free _v number. For a video, its .part file is made right here, which claims the name:
+// another Shotline exporting at the same moment (an AI's render, say) then takes the next one.
+function freeName(dir, base, ext) {
+  for (let n = 1; ; n++) {
+    const f = path.join(dir, `${base}_v${n}.${ext}`);
+    if (fs.existsSync(f)) continue;
+    if (ext !== 'mp4') return f;
+    try { fs.closeSync(fs.openSync(`${f}.part`, 'wx')); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    if (!fs.existsSync(f)) return f;
+    fs.rmSync(`${f}.part`, { force: true }); // finished by the other one in between
+  }
 }
 // The picture shown for a storyboard PDF: its own PNG (single page) or page 1.
-const sheetPreview = (dir, pdf) => [pdf.replace(/\.pdf$/, '.png'), pdf.replace(/\.pdf$/, '_p1.png')].find((f) => fs.existsSync(path.join(dir, f))) || null;
+const sheetPreview = (dir, pdf) => [pdf.replace(/\.pdf$/i, '.png'), pdf.replace(/\.pdf$/i, '_p1.png')].find((f) => fs.existsSync(path.join(dir, f))) || null;
 function listExports() {
   const dir = rendersDir();
   if (!project.dir || !fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => /^[^.].*\.mp4$/i.test(f) || /_storyboard_v\d+\.pdf$/i.test(f))
-    .map((f) => {
-      const st = fs.statSync(path.join(dir, f));
-      const kind = f.endsWith('.pdf') ? 'storyboard' : 'video';
+    .flatMap((f) => {
+      let st; try { st = fs.statSync(path.join(dir, f)); } catch { return []; } // deleted or renamed this very moment
+      const kind = /\.pdf$/i.test(f) ? 'storyboard' : 'video';
       return { name: f, file: path.join(dir, f), mtime: st.mtimeMs, size: st.size, kind, preview: kind === 'storyboard' ? sheetPreview(dir, f) : null };
     })
     .sort((a, b) => b.mtime - a.mtime).slice(0, 300);
@@ -262,6 +270,7 @@ ipcMain.handle('scene:patch', (_e, { path: p, value, label }) => safeWrite(() =>
 ipcMain.handle('scene:addShot', (_e, shot) => safeWrite(() => appendShot(project.text, shot), 'Shotline'));
 ipcMain.handle('scene:deleteShot', (_e, index) => safeWrite(() => deleteShot(project.text, index), 'Shotline'));
 ipcMain.handle('scene:undo', (_e, id) => {
+  readScene(false); // list an edit saved a moment ago first, so it can be brought back too
   const entry = project.history.find((h) => h.id === id);
   if (!entry || entry.prevText == null) return { ok: false, error: 'That change can no longer be undone.' };
   try { writeScene(entry.prevText, 'Undo'); } catch (e) { return { ok: false, error: e.message }; }
@@ -389,15 +398,13 @@ const videoNamed = (name) => listExports().find((x) => x.name === name && x.kind
 const upInfo = new Map();
 function nextBigPath(name, part) {
   const base = `${name.replace(/\.mp4$/i, '').replace(/_v\d+$/, '')}-1080p${part ? '-part' : ''}`;
-  let n = 1;
-  while (fs.existsSync(path.join(rendersDir(), `${base}_v${n}.mp4`))) n++;
-  return path.join(rendersDir(), `${base}_v${n}.mp4`);
+  return freeName(rendersDir(), base, 'mp4');
 }
 const upState = () => ({ running: up ? up.state : null, last: upLast });
 ipcMain.handle('upscale:get', () => upState());
 async function sizeOf(x) {
   const key = `${x.name}|${x.mtime}|${x.size}`;
-  if (!upInfo.has(key)) { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, width: p.width, height: p.height, big: p.k < 1.05 }); }
+  if (!upInfo.has(key)) { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, fps: i.rate.split('/').reduce((a, b) => a / b), width: p.width, height: p.height, big: p.k < 1.05 }); }
   return upInfo.get(key);
 }
 // The size tag on each video in the Renders list. Wide films count by their width, so 976x416 is still 480p.
@@ -522,7 +529,17 @@ ipcMain.handle('video:add', async () => {
   try { await fs.promises.copyFile(src, part); fs.renameSync(part, path.join(dir, name)); return { ok: true, name, exports: listExports() }; }
   catch (e) { fs.rm(part, { force: true }, () => {}); return { ok: false, error: `Couldn't add the video: ${e.message}` }; }
 });
-app.on('before-quit', () => { if (up) up.job.cancel(); if (chk.job) chk.job.quit(); });
+// Closing Shotline stops FFmpeg and the graphics card first and clears their half-made files, then quits.
+let leaving = false;
+app.on('before-quit', (e) => {
+  if (chk.job) chk.job.quit();
+  if (leaving || (!up && !job)) return;
+  leaving = true; e.preventDefault();
+  const ends = [];
+  if (up) { up.job.cancel(); ends.push(up.job.done); }
+  if (job) { const j = job; ends.push(new Promise((r) => { if (j.proc.exitCode !== null || j.proc.signalCode !== null) r(); else j.proc.once('close', r); }).then(() => fs.promises.rm(j.part, { force: true, maxRetries: 8, retryDelay: 100 }))); dropJob(); }
+  Promise.race([Promise.allSettled(ends), new Promise((r) => setTimeout(r, 8000))]).then(() => app.quit());
+});
 
 // ---------- Smoke test (npm run smoke) ----------
 ipcMain.handle('smoke:capture', async (_e, name) => {
@@ -563,6 +580,7 @@ ipcMain.handle('smoke:check', async (_e, replies) => { // a stand-in AI with set
   files.forEach((f, i) => require('child_process').execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=s=640x360:n=1,hue=h=${i * 90}`, '-frames:v', '1', f]));
   await addPictures(files);
 });
+ipcMain.handle('smoke:write', (_e, text) => { if (!SMOKE) return null; const was = fs.readFileSync(project.file, 'utf8'); if (text != null) fs.writeFileSync(project.file, text); return was; });
 ipcMain.handle('smoke:touchScene', () => {
   // Simulate an AI edit: change the lens of shot 2 from outside the app.
   const text = project.text.replace(/lens: 50\b/, 'lens: 85');
@@ -608,7 +626,8 @@ if (!PRIMARY) app.quit();
 app.on('second-instance', (_e, argv) => {
   if (!win) return;
   const dir = argVal('project', argv);
-  if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) reloadPage(); }
+  if (dir && job) dialog.showMessageBox(win, { type: 'info', message: 'An export is running.', detail: 'Wait for it to finish, or cancel it, then open the other film.' });
+  else if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) reloadPage(); }
   if (win.isMinimized()) win.restore();
   win.focus();
 });
@@ -635,14 +654,22 @@ app.whenReady().then(() => {
   loadSettings();
   seedProjects();
   // The self-test works on its own fresh copy of the sample, never on your projects.
-  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.cpSync(path.join(ROOT, 'test', 'sample'), dir, { recursive: true }); process.argv.push(`--project=${dir}`); }
+  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'report.json'), { force: true }); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.cpSync(path.join(ROOT, 'test', 'sample'), dir, { recursive: true }); process.argv.push(`--project=${dir}`); }
   const asked = argVal('project');
   const start = asked ? path.resolve(asked)
     : (!SMOKE && settings.lastProject && fs.existsSync(path.join(settings.lastProject, 'scene.yaml'))) ? settings.lastProject : sampleDir();
   const opened = openProject(start);
   if (RENDER && !opened.ok) { process.stdout.write(JSON.stringify({ ok: false, error: opened.error }) + '\n'); app.exit(1); return; }
   if (!opened.ok) openProject(sampleDir());
-  if (RENDER) setTimeout(() => { process.stdout.write(JSON.stringify({ ok: false, error: 'Render timed out' }) + '\n'); app.exit(1); }, 30 * 60000);
+  if (RENDER) { // give up only when nothing has moved for 10 minutes; a long 4K film may need far more than that in all
+    let seen = -1, since = Date.now();
+    setInterval(() => {
+      const now = job ? job.frames : -2;
+      if (now !== seen) { seen = now; since = Date.now(); return; }
+      if (Date.now() - since < 10 * 60000) return;
+      process.stdout.write(JSON.stringify({ ok: false, error: 'Render stopped: nothing happened for 10 minutes.' }) + '\n'); app.exit(1);
+    }, 5000);
+  }
   if (SMOKE) {
     project.originalText = project.text;
     setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.file, project.originalText); app.exit(1); }, 120000);

@@ -40,6 +40,7 @@
       "src/**/*",
       "projects/*/scene.yaml",
       "projects/*/*.md",
+      "projects/*/models/**",
       "package.json",
       "!**/*.map",
       "test/sample/**"

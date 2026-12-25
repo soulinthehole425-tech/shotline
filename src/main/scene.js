@@ -20,6 +20,9 @@ const ramp = (v, min, max) => {
   return null;
 };
 
+// A title may be just a number, like 1917.
+const title = (v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : null);
+
 // Parse text into a normalised scene. Returns { scene, errors, warnings }.
 // Errors stop the scene from loading (the app keeps showing the last good one); warnings don't.
 function parseScene(text) {
@@ -37,7 +40,7 @@ function parseScene(text) {
   if (typeof raw !== 'object' || Array.isArray(raw)) return { scene: null, errors: ['The file must be a set of key: value lines (film, objects, shots…).'], warnings };
 
   const scene = {
-    film: typeof raw.film === 'string' ? raw.film : 'Untitled film',
+    film: title(raw.film) ?? 'Untitled film',
     fps: Math.round(num(raw.fps, 24)),
     aspect: num(raw.aspect, 2.39),
     lighting: LIGHTING.includes(raw.lighting) ? raw.lighting : 'golden-hour',
@@ -153,7 +156,7 @@ function parseScene(text) {
     const where = `Shot ${i + 1}`;
     if (!s || typeof s !== 'object') { errors.push(`${where}: not an object.`); return; }
     const shot = {
-      name: typeof s.name === 'string' ? s.name : `Shot ${i + 1}`,
+      name: title(s.name) ?? `Shot ${i + 1}`,
       length: Math.max(0.25, num(s.length, 4)),
       lens: Math.min(400, Math.max(8, num(s.lens, 35))),
       camera: isVec3(s.camera) ? s.camera : null,
@@ -195,7 +198,7 @@ function parseScene(text) {
   return { scene: errors.length ? null : scene, errors, warnings };
 }
 
-const fmt = (v) => (Array.isArray(v) ? `[${v.join(', ')}]` : v == null ? 'none' : String(v));
+const fmt = (v) => (Array.isArray(v) ? v.length === 2 && v[0] === v[1] ? String(v[0]) : `[${v.join(', ')}]` : v == null ? 'none' : String(v));
 
 // A short, human list of what changed between two scenes.
 function describeChanges(a, b) {
@@ -205,6 +208,9 @@ function describeChanges(a, b) {
   if (a.lighting !== b.lighting) out.push(`Lighting ${a.lighting} → ${b.lighting}`);
   if (a.aspect !== b.aspect) out.push(`Frame shape ${a.aspect} → ${b.aspect}`);
   if (a.fps !== b.fps) out.push(`fps ${a.fps} → ${b.fps}`);
+  if (a.bloom !== b.bloom) out.push(`Glow ${a.bloom} → ${b.bloom}`);
+  if (a.fill !== b.fill) out.push(`Soft light ${a.fill} → ${b.fill}`);
+  if (fmt(a.windDir) !== fmt(b.windDir)) out.push(`Wind direction → ${fmt(b.windDir)}`);
   // One shot removed or added somewhere in the middle: say just that, instead of every shot after it "changing".
   const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
   const oneApart = (long, short) => long.findIndex((_, k) => same(long.filter((__, j) => j !== k), short));
@@ -233,6 +239,8 @@ function describeChanges(a, b) {
     for (const k of ['snow', 'rain', 'wind', 'visibility']) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${k[0].toUpperCase() + k.slice(1)} ${fmt(x[k])} → ${fmt(y[k])}`);
     if (fmt(x.camera) !== fmt(y.camera)) out.push(`${tag} · Camera → ${fmt(y.camera)}`);
     if (fmt(x.target) !== fmt(y.target)) out.push(`${tag} · Aim → ${fmt(y.target)}`);
+    for (const [k, label] of [['cameraTo', 'Camera glides to'], ['targetTo', 'Aim glides to'], ['lensTo', 'Lens zooms to'], ['glide', 'Glide'], ['roll', 'Tilt'], ['shake', 'Shake']]) if (fmt(x[k]) !== fmt(y[k])) out.push(`${tag} · ${label} ${fmt(y[k])}`);
+    if (!same(x.split, y.split)) out.push(`${tag} · Split screen ${!y.split ? 'removed' : x.split ? 'changed' : 'added'}`);
   }
   const flat = (list, acc = new Map()) => { list.forEach((o) => { acc.set(o.id, JSON.stringify({ ...o, children: undefined })); if (o.children) flat(o.children, acc); }); return acc; };
   const oa = flat(a.objects), ob = flat(b.objects);

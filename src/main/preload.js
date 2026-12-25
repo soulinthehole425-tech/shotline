@@ -5,7 +5,7 @@ const calls = ['app:init', 'scene:patch', 'scene:addShot', 'scene:deleteShot','s
   'file:reveal', 'file:open', 'render:scenes', 'settings:set', 'export:start', 'export:frame', 'export:finish', 'storyboard:save',
   'upscale:info', 'upscale:sizes', 'upscale:start', 'upscale:cancel', 'upscale:sample', 'upscale:get', 'upscale:folder', 'video:add',
   'check:get', 'check:choose', 'check:remove', 'check:start', 'check:cancel', 'check:picture', 'check:help',
-  'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:fakeRender', 'smoke:check', 'smoke:clickFull', 'smoke:done'];
+  'render:done', 'smoke:capture', 'smoke:writePng', 'smoke:touchScene', 'smoke:write', 'smoke:fakeRender', 'smoke:check', 'smoke:clickFull', 'smoke:done'];
 
 contextBridge.exposeInMainWorld('shotline', {
   call: (name, payload) => {

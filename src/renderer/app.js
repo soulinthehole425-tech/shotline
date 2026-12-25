@@ -54,6 +54,7 @@ const camera = new THREE.PerspectiveCamera(40, 2.39, 0.3, 9000);
 
 const totalLength = () => (state.scene ? state.scene.shots.reduce((a, s) => a + s.length, 0) : 0);
 const shotStart = (i) => state.scene.shots.slice(0, i).reduce((a, s) => a + s.length, 0);
+const secs = (n) => Math.round(n * 100) / 100; // adding up lengths like 4.1 leaves tails such as 12.299999999999999
 const aspect = () => (state.scene ? state.scene.aspect : 2.39);
 const tc = (sec) => { const s = Math.floor(sec + 1e-6), fps = state.scene ? state.scene.fps : 24; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.${String(Math.min(fps - 1, Math.floor((sec - s) * fps))).padStart(2, '0')}`; };
 const ago = (ms) => { if (!ms) return 'waiting'; const s = Math.round((Date.now() - ms) / 1000); if (s < 5) return 'just now'; if (s < 60) return `${s}s ago`; const m = Math.round(s / 60); if (m < 60) return `${m} min ago`; return `${Math.round(m / 60)} h ago`; };
@@ -337,7 +338,7 @@ function upscaleCard(x) {
   if (!i.tool) return `<div class="card">${head}<span class="muted" style="font-size:12px;line-height:1.5">This uses Real-ESRGAN, a free program. Download it, unzip it, then show Shotline the folder.</span>
     ${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
     <div style="display:flex;gap:6px"><button class="btn small" data-a="up-get">Get it</button><button class="btn small" data-a="up-folder">Choose its folder…</button></div></div>`;
-  const secs = u.part ? Math.max(0, u.to - u.from) : i.duration, fps = 24;
+  const span = u.part ? Math.max(0, u.to - u.from) : i.duration;
   return `<div class="card">${head}
     <span class="muted" style="font-size:12px;line-height:1.5">Sharpens ${i.w}×${i.h} to ${i.width}×${i.height} on this computer. It can't fix faces or hands that are already wrong.</span>
     <div class="seg wide" role="group" aria-label="How much of the video">
@@ -349,9 +350,9 @@ function upscaleCard(x) {
     ${ended}${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
     <button class="btn primary" data-a="up-start">Make it 1080p</button>
     <button class="btn" data-a="up-sample" ${u.sampling ? 'disabled' : ''}>${u.sampling ? 'Making one picture…' : 'Compare one picture first'}</button>
-    <span class="muted" id="upGuess" style="font-size:11.5px">${upGuess(i, secs, fps)}</span></div>`;
+    <span class="muted" id="upGuess" style="font-size:11.5px">${upGuess(i, span)}</span></div>`;
 }
-const upGuess = (i, secs, fps) => (i.pace && !i.battery && secs > 0 ? `Takes about ${mins(i.pace * secs * fps)}. Saved as a new video; this one isn't changed.` : "Saved as a new video; this one isn't changed.");
+const upGuess = (i, span) => (i.pace && !i.battery && span > 0 ? `Takes about ${mins(i.pace * span * (i.fps || 24))}. Saved as a new video; this one isn't changed.` : "Saved as a new video; this one isn't changed.");
 function upRunning(r) {
   const pct = Math.floor(r.pct || 0);
   return `<div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(r.stage)}</span><b class="mono">${pct}%</b></div>
@@ -389,7 +390,7 @@ async function startUpscale() {
   const u = state.up, i = u.info[u.forName]; if (!i || u.running) return;
   u.error = null;
   if (u.part && !(u.from >= 0 && u.to > u.from && u.from < i.duration)) { u.error = 'The end has to come after the start.'; return renderSide(); }
-  const r = await api.call('upscale:start', { name: u.forName, ...(u.part ? { from: u.from, to: Math.min(u.to, i.duration) } : {}) });
+  const r = await api.call('upscale:start', { name: u.forName, ...(u.part ? { from: u.from, to: Math.min(u.to, i.duration) } : {}) }).catch((e) => ({ ok: false, error: `Couldn't start: ${e.message}` }));
   if (!r.ok) u.error = r.error; else u.running = u.running || { name: u.forName, stage: 'Getting ready', pct: 0 };
   renderSide();
 }
@@ -412,7 +413,7 @@ async function sampleUpscale() {
 document.addEventListener('input', (ev) => {
   if (ev.target.closest('.rv-compare')) ev.target.parentElement.style.setProperty('--cut', `${ev.target.value}%`);
   const k = { 'up-from': 'from', 'up-to': 'to' }[ev.target.id];
-  if (k) { const u = state.up, i = u.info[u.forName]; u[k] = parseFloat(ev.target.value) || 0; if (i && $('upGuess')) $('upGuess').textContent = upGuess(i, Math.max(0, u.to - u.from), 24); }
+  if (k) { const u = state.up, i = u.info[u.forName]; u[k] = parseFloat(ev.target.value) || 0; if (i && $('upGuess')) $('upGuess').textContent = upGuess(i, Math.max(0, u.to - u.from)); }
 });
 function useScene() { // the scene the video is on, as the part to sharpen
   const u = state.up, v = state.video, vid = videoEl(), i = u.info[u.forName];
@@ -543,7 +544,7 @@ function renderTransport() {
     <button class="tbtn" data-a="next" aria-label="Next shot">${ICON.next}</button>
     <span class="mono" id="tc" style="font-size:12px;margin-left:6px">${tc(state.t)}</span>
     <span class="mono muted" style="font-size:12px">/ ${tc(totalLength())}</span>
-    <div class="side-r"><span class="muted" style="font-size:12px">${sc ? `${sc.shots.length} shots · ${totalLength()}s` : ''}</span>${FULL_BTN()}</div>`;
+    <div class="side-r"><span class="muted" style="font-size:12px">${sc ? `${sc.shots.length} shot${sc.shots.length === 1 ? '' : 's'} · ${secs(totalLength())}s` : ''}</span>${FULL_BTN()}</div>`;
   $('guides').hidden = !state.guides;
 }
 
@@ -630,7 +631,7 @@ function renderPopover() {
       ${e.active && e.preview ? `<img class="preview-img" src="${e.preview}" alt="Frame being rendered">` : ''}
       ${e.error ? `<div class="notice err">${esc(e.error)}</div>` : ''}
       ${e.active ? `<button class="btn" data-a="cancel-export">Cancel</button>`
-        : `<button class="btn primary" data-a="start-export" ${state.scene ? '' : 'disabled'}>Render ${e.res} MP4 · ${totalLength()}s</button>`}
+        : `<button class="btn primary" data-a="start-export" ${state.scene ? '' : 'disabled'}>Render ${e.res} MP4 · ${secs(totalLength())}s</button>`}
       <div class="pop-sub">
         <span style="font-weight:600;font-size:13px">Storyboard sheet</span>
         <span class="hint" style="margin:0">A printable page with a picture of every shot, plus its timing, lens, move and weather. Saved as PDF and PNG.</span>
@@ -737,7 +738,7 @@ document.addEventListener('click', async (ev) => {
     case 'next': state.playing = false; selectShot(state.sel + 1); renderTransport(); break;
     case 'shot': state.playing = false; selectShot(+el.dataset.i); renderTransport(); break;
     case 'set': if (s) patch(el.dataset.k, el.dataset.k === 'lens' ? +v : v); break;
-    case 'step': if (s) { const k = el.dataset.k, min = k === 'length' ? 0.5 : 0.25; patch(k, Math.max(min, Math.round((s[k] + +v) * 100) / 100)); } break;
+    case 'step': if (s) { const k = el.dataset.k, min = k === 'length' ? 0.5 : 0.25; const to = Math.max(Math.min(min, s[k]), Math.round((s[k] + +v) * 100) / 100); if (to !== s[k]) patch(k, to); } break;
     case 'light': if (s) patch('lighting', v || null); break;
     case 'add-shot': if (s) api.call('scene:addShot', { name: `Shot ${sc.shots.length + 1}`, length: 3, lens: s.lens, camera: s.camera, target: s.target, move: 'static', ...(s.follow ? { follow: s.follow } : {}) }).then(showProblem); break;
     case 'delete-shot': deleteShot(+el.dataset.i); break;
@@ -802,7 +803,7 @@ document.addEventListener('keydown', (ev) => {
   else if (ev.key === 'ArrowRight') { state.playing = false; state.t = Math.min(totalLength() - frame, state.t + frame); renderTransport(); }
   else if (ev.key === 'ArrowLeft') { state.playing = false; state.t = Math.max(0, state.t - frame); renderTransport(); }
   else if (ev.key === 'Home') { state.t = 0; renderTransport(); }
-  else if (ev.key === 'Delete') { deleteShot(state.sel); }
+  else if (ev.key === 'Delete') { if (!ev.repeat) deleteShot(state.sel); } // holding the key down removes one shot, not the whole film
   else if (ev.key === 'Escape' && state.pop) { state.pop = null; renderAll(); }
   else if (ev.key === 'Escape' && state.viewing) closeViewport();
 });
@@ -824,7 +825,7 @@ async function startExport(widthOverride, maxSeconds, infoOverride, loseAt = -1)
   renderHeader(); renderPopover(); renderTransport();
   // With shot info, each frame is copied onto a 2D canvas, labelled, and read back top-down.
   const start = await api.call('export:start', { width, height, fps: sc.fps, film: sc.film, topDown: info,
-    shots: maxSeconds ? null : sc.shots.map((s) => ({ name: s.name, length: s.length })) });
+    shots: maxSeconds ? null : sc.shots.map((s) => ({ name: s.name, length: s.length })) }).catch((e) => ({ ok: false, error: `Couldn't start the export: ${e.message}` }));
   if (!start.ok) { Object.assign(state.exp, { active: false, error: start.error, status: 'Failed' }); renderAll(); return start; }
   const buf = new Uint8Array(width * height * 4), cam = new THREE.PerspectiveCamera();
   let can, er, gl, es, restarts = 0;
@@ -835,10 +836,11 @@ async function startExport(widthOverride, maxSeconds, infoOverride, loseAt = -1)
     gl = er.getContext(); es = new Stage(); es.build(sc);
     await es.ready;
   };
+  let error = null;
+  try {
   await setUp();
   const oc = info ? Object.assign(document.createElement('canvas'), { width, height }) : null;
   const octx = oc && oc.getContext('2d', { willReadFrequently: true });
-  let error = null;
   state.exp.status = `Rendering ${width}×${height}`;
   for (let f = 0; f < frames && !exportCancel; f++) {
     const at = es.pose(cam, f / sc.fps, sc.aspect);
@@ -868,10 +870,11 @@ async function startExport(widthOverride, maxSeconds, infoOverride, loseAt = -1)
       await nextPaint();
     }
   }
+  } catch (e) { error = `The export stopped: ${e.message || e}`; } // without this it would stay "Exporting" until a restart
   state.exp.status = exportCancel ? 'Cancelled' : error ? 'Failed' : 'Encoding…';
   renderPopover();
   const res = await api.call('export:finish', { cancel: exportCancel || !!error });
-  es.build({ objects: [], shots: sc.shots }); er.dispose(); er.forceContextLoss();
+  try { es.build({ objects: [], shots: sc.shots }); er.dispose(); er.forceContextLoss(); } catch { /* it never got that far */ }
   if (restarts) res.restarts = restarts;
   Object.assign(state.exp, { active: false, preview: null, file: res.file || null,
     status: res.ok ? `Saved ${res.file.split(/[\\/]/).pop()}` : exportCancel ? 'Cancelled' : 'Failed',
@@ -909,6 +912,7 @@ function weatherText(s) {
   const lvl = (v) => (v >= 0.7 ? 'heavy' : v >= 0.35 ? 'steady' : 'light');
   const out = [];
   if (s.snow && Math.max(...s.snow) > 0) out.push(lvl(s.snow[0]) === lvl(s.snow[1]) ? `${lvl(Math.max(...s.snow))} snow` : `snow ${lvl(s.snow[0])} → ${lvl(s.snow[1])}`);
+  if (s.rain && Math.max(...s.rain) > 0) out.push(lvl(s.rain[0]) === lvl(s.rain[1]) ? `${lvl(Math.max(...s.rain))} rain` : `rain ${lvl(s.rain[0])} → ${lvl(s.rain[1])}`);
   if (s.wind && Math.max(...s.wind) > 0) out.push(`${Math.max(...s.wind) >= 0.6 ? 'strong' : 'light'} wind`);
   if (s.visibility) out.push(`see ${s.visibility[0] === s.visibility[1] ? s.visibility[0] : `${s.visibility[0]} → ${s.visibility[1]}`} m`);
   const t = out.join(' · ');
@@ -1188,6 +1192,22 @@ async function smoke() {
       step('videos show their size, and a full-size one says so', { tags, sizes: state.up.sizes }, !!(tags && state.up.sizes[fakeName] === '480p' && await waitFor(() => document.querySelector('.card [data-a="add-video"]'), 5000)));
       step('a long name keeps the side panel its width', $('side').offsetWidth, $('side').offsetWidth <= 300);
       await sleep(300); await api.call('smoke:capture', 'ui-1080p-done');
+    }
+    {
+    // The Changes list names camera work, and Undo after a broken edit goes back to a version that works.
+    const good = await api.call('smoke:write'), before = state.history.length;
+    await api.call('smoke:write', good.replace(/^( *)lens: \d+.*$/m, '$&\n$1camera_to: [1, 2, 30]\n$1shake: 0.4'));
+    await waitFor(() => state.history.length > before, 4000); const told = state.history[0].changes;
+    await api.call('smoke:write', 'film: [broken'); await waitFor(() => state.errors.length, 4000); const broke = state.errors.length > 0;
+    await api.call('smoke:write', good); await waitFor(() => !state.errors.length, 4000);
+    await api.call('scene:undo', state.history[0].id); await waitFor(() => state.scene.shots.some((x) => x.cameraTo), 4000);
+    step('changes name camera work; undo skips a broken version', { told, broke, errors: state.errors }, told.some((x) => /glides to/.test(x)) && told.some((x) => /Shake/.test(x)) && broke && !state.errors.length && state.scene.shots.some((x) => x.cameraTo));
+    await api.call('smoke:write', good); await waitFor(() => !state.scene.shots.some((x) => x.cameraTo), 4000);
+    // An export that trips over something says so, and the next one works.
+    const realPose = Stage.prototype.pose; Stage.prototype.pose = function (c, t, a) { if (t > 0.1 && c.isPerspectiveCamera && state.exp.active) throw new Error('test'); return realPose.call(this, c, t, a); };
+    const tripped = await startExport(320, 0.5); Stage.prototype.pose = realPose;
+    const after = await startExport(320, 0.25);
+    step('an export that fails ends properly', { tripped: tripped && tripped.ok, active: state.exp.active, after: after && after.ok }, !!(tripped && !tripped.ok && after && after.ok && !state.exp.active));
     }
     // Check my pictures, with a stand-in AI: one good picture, one with a wrong arm and an extra person, one answer that makes no sense.
     closeViewport();
