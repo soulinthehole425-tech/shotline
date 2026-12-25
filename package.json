@@ -1,6 +1,6 @@
 {
   "name": "shotline",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Plan camera shots in 3D. Chat with Claude Code or Codex, watch the preview update live, export MP4.",
   "main": "src/main/main.js",
   "private": true,
@@ -8,10 +8,11 @@
     "postinstall": "node scripts/vendor-three.mjs",
     "start": "electron .",
     "smoke": "electron . --smoke",
-    "dist": "electron-builder",
-    "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux"
+    "upscaler": "node scripts/get-upscaler.mjs",
+    "dist": "npm run upscaler && electron-builder",
+    "dist:win": "npm run upscaler && electron-builder --win",
+    "dist:mac": "npm run upscaler && electron-builder --mac",
+    "dist:linux": "npm run upscaler && electron-builder --linux"
   },
   "license": "MIT",
   "dependencies": {
@@ -43,6 +44,8 @@
       "projects/*/models/**",
       "!projects/{delayed,heavens-edge,menace-vs-mara}/**",
       "package.json",
+      "THIRD-PARTY.md",
+      "licenses/**",
       "!**/*.map",
       "test/sample/**"
     ],

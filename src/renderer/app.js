@@ -350,7 +350,8 @@ function upscaleCard(x) {
     ${ended}${u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : ''}
     <button class="btn primary" data-a="up-start">Make it 1080p</button>
     <button class="btn" data-a="up-sample" ${u.sampling ? 'disabled' : ''}>${u.sampling ? 'Making one picture…' : 'Compare one picture first'}</button>
-    <span class="muted" id="upGuess" style="font-size:11.5px">${upGuess(i, span)}</span></div>`;
+    <span class="muted" id="upGuess" style="font-size:11.5px">${upGuess(i, span)}</span>
+    <button class="credit" data-a="up-credit" title="Open the Real-ESRGAN page">Sharpening by Real-ESRGAN · Xintao Wang and contributors</button></div>`;
 }
 const upGuess = (i, span) => (i.pace && !i.battery && span > 0 ? `Takes about ${mins(i.pace * span * (i.fps || 24))}. Saved as a new video; this one isn't changed.` : "Saved as a new video; this one isn't changed.");
 function upRunning(r) {
@@ -761,6 +762,7 @@ document.addEventListener('click', async (ev) => {
     case 'up-close': { const c = document.querySelector('.rv-compare'); if (c) c.remove(); break; }
     case 'up-part': state.up.part = !!v; if (v && !(state.up.to > state.up.from)) useScene(); renderSide(); break;
     case 'up-scene': useScene(); renderSide(); break;
+    case 'up-credit': api.call('upscale:folder', 'credit'); break;
     case 'up-get': api.call('upscale:folder', 'get'); break;
     case 'up-folder': { const r = await api.call('upscale:folder', 'choose'); if (r) { state.up.error = r.ok ? null : r.error; if (r.ok) state.up.info = {}; renderSide(); } break; }
     case 'add-video': { const r = await api.call('video:add'); if (!r) break; if (!r.ok) { showProblem(r); break; } state.exports = r.exports; showNewRender(r.name); renderSide(); break; }

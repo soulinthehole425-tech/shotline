@@ -392,7 +392,7 @@ ipcMain.handle('export:finish', async (_e, { cancel } = {}) => {
 // Runs here, not in the page, so switching films doesn't stop it.
 let up = null; // { job, state } while a video is being sharpened
 let upLast = null; // how the last one ended
-const upTool = () => upscale.findTool([settings.upscalerDir, path.join(homeDir(), 'Tools', 'Real-ESRGAN')]);
+const upTool = () => upscale.findTool([settings.upscalerDir, path.join(ROOT, 'src', 'vendor', 'real-esrgan'), path.join(homeDir(), 'Tools', 'Real-ESRGAN')]); // your own choice, the one inside Shotline, then the Tools folder
 const onBattery = () => { try { return powerMonitor.isOnBatteryPower(); } catch { return false; } };
 const videoNamed = (name) => listExports().find((x) => x.name === name && x.kind === 'video');
 const upInfo = new Map();
@@ -458,6 +458,7 @@ ipcMain.handle('upscale:sample', async (_e, { name, at }) => {
   try { return await upscale.sample({ ffmpeg: ffmpegPath(), tool, file: x.file, at }); } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('upscale:folder', async (_e, what) => {
+  if (what === 'credit') { shell.openExternal('https://github.com/xinntao/Real-ESRGAN'); return null; }
   if (what === 'get') { shell.openExternal('https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0'); return null; }
   const r = await dialog.showOpenDialog(win, { title: 'Choose the Real-ESRGAN folder', properties: ['openDirectory'] });
   if (r.canceled || !r.filePaths[0]) return null;

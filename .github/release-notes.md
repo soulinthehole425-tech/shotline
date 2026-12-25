@@ -22,3 +22,7 @@ xattr -cr /Applications/Shotline.app
 **Linux:** make the `.AppImage` executable (right-click → Properties → Allow executing, or `chmod +x Shotline-*.AppImage`) and double-click it.
 
 Your films go in **Documents/Shotline/Projects** (four sample films are added the first time) and your renders in **Documents/Shotline/Renders**.
+
+## Credits
+
+"Make it 1080p" is powered by [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) by **Xintao Wang and contributors**, which is included in these installers (BSD 3-Clause and MIT licenses). Shotline also uses three.js, FFmpeg and Electron. [Full credits and licenses](https://github.com/soulinthehole425-tech/shotline/blob/main/THIRD-PARTY.md).

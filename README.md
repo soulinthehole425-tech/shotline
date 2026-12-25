@@ -71,7 +71,7 @@ The first renders the MP4 with shot info, the second without it, and the third m
 Renders tab, open a video, **Make it 1080p**. It sharpens a smaller video (a 480p Kling draft, say) on this computer for free,
 keeps the sound, and saves a new file. **Compare one picture first** shows before and after; **Just a part** does only the seconds you pick.
 It uses the best graphics card it finds and moves to the next one if that card stops. **Add a video…** copies a video in from anywhere.
-It needs [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) unzipped in `Tools/Real-ESRGAN` beside the `Renders` folder, or in any folder you choose in the app.
+The sharpening is done by [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) by Xintao Wang and contributors, which comes inside the installers. Running from this folder? `npm run upscaler` adds it, or unzip it into `Tools/Real-ESRGAN` beside the `Renders` folder.
 It only sharpens: it can't redraw a face or hand that came out wrong.
 
 ## Check my pictures
@@ -84,6 +84,15 @@ If Ollama is closed, Shotline opens it and closes it again after. If an AI is al
 Character rules live in `src/main/check.js`. The AI only reports what it sees; the code works out the character's own left and right.
 
 Not yet: Kling enhancement, audio tracks.
+
+## Credits
+
+**"Make it 1080p" is powered by [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**, by **Xintao Wang and contributors** (BSD 3-Clause), run through
+[Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT), which builds on [realsr-ncnn-vulkan](https://github.com/nihui/realsr-ncnn-vulkan) by nihui (MIT)
+and [ncnn](https://github.com/Tencent/ncnn) by Tencent (BSD 3-Clause).
+
+Shotline also uses [three.js](https://threejs.org), [FFmpeg](https://ffmpeg.org), [Electron](https://www.electronjs.org) and [yaml](https://github.com/eemeli/yaml).
+The full list and the licenses are in [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Self-test
 
