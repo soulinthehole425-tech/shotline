@@ -1,3 +1,8 @@
+## New in {{VERSION}}
+
+- The name at the top left changes to the video, storyboard or picture you click, and back to the film when you return to it.
+- The version number shows at the top of the app. Click it to see the newest version here.
+
 ## Which download is mine?
 
 | Your computer | Download this |

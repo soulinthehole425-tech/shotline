@@ -1,5 +1,5 @@
 // Shotline main process: window, project folder, scene.yaml watching, saving, and MP4 export.
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme, powerSaveBlocker, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme, powerSaveBlocker, powerMonitor, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -254,7 +254,7 @@ function ffmpegPath() {
 
 // ---------- IPC ----------
 ipcMain.handle('app:init', () => ({
-  settings, smoke: SMOKE,
+  settings, smoke: SMOKE, version: app.getVersion(),
   project: { dir: project.dir, file: project.file },
   scene: project.scene, history: publicHistory(), exports: listExports(),
   ...(project.scene ? {} : parseScene(project.text))
@@ -285,6 +285,7 @@ ipcMain.handle('project:open', async () => {
   if (!res.ok) dialog.showMessageBox(win, { type: 'warning', message: res.error, detail: 'Pick a folder that has a scene.yaml file in it.' });
   return res;
 });
+ipcMain.handle('app:releases', () => { shell.openExternal('https://github.com/soulinthehole425-tech/shotline/releases/latest'); });
 ipcMain.handle('project:reveal', () => shell.openPath(project.dir));
 ipcMain.handle('project:list', () => listProjects());
 ipcMain.handle('project:switch', (_e, dir) => {
@@ -603,9 +604,17 @@ ipcMain.handle('smoke:done', (_e, report) => {
 });
 
 // ---------- Window ----------
+// The size and place Shotline opens at: "window" in settings.json, or the usual size. It always fits on a screen that is there.
+function openingBounds() {
+  const usual = { width: 1440, height: 900 }, w = settings.window;
+  if (HIDDEN || !w || ![w.x, w.y, w.width, w.height].every(Number.isFinite)) return usual;
+  const area = screen.getDisplayMatching(w).workArea, fit = (n, min, max) => Math.round(Math.max(min, Math.min(n, max)));
+  const width = fit(w.width, 1100, area.width), height = fit(w.height, 700, area.height);
+  return { width, height, x: fit(w.x, area.x, area.x + area.width - width), y: fit(w.y, area.y, area.y + area.height - height) };
+}
 function createWindow() {
   win = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 1100, minHeight: 700, show: false,
+    ...openingBounds(), minWidth: 1100, minHeight: 700, show: false,
     title: 'Shotline', backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1012' : '#F6F6F5',
     autoHideMenuBar: true,
     skipTaskbar: HIDDEN, focusable: !HIDDEN,

@@ -69,6 +69,7 @@ svg { flex: none; }
 .change li { font-size: 12px; color: var(--text2); display: flex; gap: 7px; }
 .change li::before { content: "✓"; color: var(--ok); }
 .title-btn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; font-size: 14px; padding: 4px 6px; border-radius: 7px; }
+.title-name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-btn:hover { background: var(--seg); }
 .player { display: flex; flex-direction: column; gap: 8px; }
 .player video { width: 100%; aspect-ratio: 2.39; border-radius: 10px; background: #000; display: block; }

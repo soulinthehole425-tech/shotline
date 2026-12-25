@@ -1,7 +1,7 @@
 // The only bridge between the page and the computer: a short list of named actions.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const calls = ['app:init', 'scene:patch', 'scene:addShot', 'scene:deleteShot','scene:undo', 'project:open', 'project:reveal', 'project:list', 'project:switch',
+const calls = ['app:init', 'app:releases', 'scene:patch', 'scene:addShot', 'scene:deleteShot','scene:undo', 'project:open', 'project:reveal', 'project:list', 'project:switch',
   'file:reveal', 'file:open', 'render:scenes', 'settings:set', 'export:start', 'export:frame', 'export:finish', 'storyboard:save',
   'upscale:info', 'upscale:sizes', 'upscale:start', 'upscale:cancel', 'upscale:sample', 'upscale:get', 'upscale:folder', 'video:add',
   'check:get', 'check:choose', 'check:remove', 'check:start', 'check:cancel', 'check:picture', 'check:help',

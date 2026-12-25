@@ -230,20 +230,29 @@ function applyTheme() {
 }
 
 // ---------- Rendering the panels ----------
+// What the big preview is showing: a video, storyboard or picture that was clicked, or null for the film itself.
+function viewed() {
+  if (!state.viewing) return null;
+  if (state.viewing.startsWith('check:')) { const p = state.check.list.find((x) => `check:${x.id}` === state.viewing); return p ? { name: p.name, kind: 'Picture' } : null; }
+  const x = state.exports.find((e) => e.name === state.viewing);
+  return { name: state.viewing, kind: x && x.kind === 'storyboard' ? 'Storyboard' : 'Video', at: x && x.mtime };
+}
 function renderHeader() {
+  const seen = viewed(), film = state.scene ? state.scene.film : 'Shotline';
   const sc = state.scene, flash = Date.now() < state.flashUntil, bad = state.errors.length > 0;
   const choice = state.settings.theme || 'auto';
   const expLabel = state.exp.active ? `Exporting ${Math.round(state.exp.frame / Math.max(1, state.exp.total) * 100)}%` : 'Export';
   $('header').innerHTML = `
     <div class="logo" aria-hidden="true">${ICON.cam}</div>
-    <button class="title-btn" data-a="pop" data-v="projects" aria-expanded="${state.pop === 'projects'}" title="Switch film">${esc(sc ? sc.film : 'Shotline')}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button class="title-btn" data-a="pop" data-v="projects" aria-expanded="${state.pop === 'projects'}" title="${esc(seen ? `${seen.name}. Click to switch film` : 'Switch film')}"><span class="title-name">${esc(seen ? seen.name.replace(/\.\w{2,4}$/, '') : film)}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     <div class="live ${flash ? 'flash' : ''} ${bad ? 'bad' : ''}" role="status" title="${esc(state.file)}">
-      <span class="dot" aria-hidden="true"></span><span>${bad ? 'Error' : 'Live'}</span>
-      <span class="muted">scene.yaml · ${bad ? 'fix needed' : `updated ${ago(state.changedAt)}`}</span>
+      <span class="dot" aria-hidden="true"></span><span>${bad ? 'Error' : seen ? seen.kind : 'Live'}</span>
+      <span class="muted">${bad ? 'scene.yaml · fix needed' : seen ? (seen.at ? `saved ${ago(seen.at)}` : 'from Check') : `scene.yaml · updated ${ago(state.changedAt)}`}</span>
     </div>
     <button class="btn icon" data-a="open" title="Open another project folder" aria-label="Open another project folder">${ICON.folder}</button>
     <button class="btn icon" data-a="reveal" title="Show this project's folder" aria-label="Show this project's folder">${ICON.reveal}</button>
     <div class="spacer"></div>
+    ${state.version ? `<button class="credit mono" data-a="releases" title="Shotline ${esc(state.version)}. Click to see the newest version on GitHub">v${esc(state.version)}</button>` : ''}
     ${state.autoNote ? `<span class="muted" style="font-size:11.5px">${esc(state.autoNote)}</span>` : ''}
     <div class="seg" role="group" aria-label="Appearance">
       ${[['light', 'Light', ICON.sun], ['dark', 'Dark', ICON.moon], ['auto', 'Auto', ICON.auto]].map(([v, l, i]) =>
@@ -471,6 +480,7 @@ async function showPicture(id) {
   $('renderView').innerHTML = `<img id="checkPicture" alt="${esc(x.name)}" src="${src}"><div class="rv-bar"><span class="rv-name mono">${esc(x.name)}</span><button class="rv-back" data-a="close-view">Back to live preview</button></div>`;
   $('renderView').hidden = false; $('viewChip').hidden = true;
   $('checkPicture').addEventListener('load', layoutViewport);
+  renderHeader();
   renderTransport(); renderTimeline(); renderSide();
 }
 
@@ -494,6 +504,7 @@ function showInViewport(name, autoplay = true) {
   });
   if (vid) vid.addEventListener('loadedmetadata', layoutViewport);
   layoutViewport();
+  renderHeader();
   $('viewChip').hidden = true;
   if (vid) for (const e of ['play', 'pause', 'ended']) vid.addEventListener(e, () => { if (state.viewing === name) renderTransport(); });
   state.boardOf = null;
@@ -511,6 +522,7 @@ function closeViewport() {
   $('renderView').hidden = true; $('renderView').innerHTML = '';
   $('viewChip').hidden = false;
   layoutViewport();
+  renderHeader();
   renderTransport(); renderTimeline();
   if (state.tab === 'renders' || state.tab === 'check') renderSide();
 }
@@ -762,6 +774,7 @@ document.addEventListener('click', async (ev) => {
     case 'up-close': { const c = document.querySelector('.rv-compare'); if (c) c.remove(); break; }
     case 'up-part': state.up.part = !!v; if (v && !(state.up.to > state.up.from)) useScene(); renderSide(); break;
     case 'up-scene': useScene(); renderSide(); break;
+    case 'releases': api.call('app:releases'); break;
     case 'up-credit': api.call('upscale:folder', 'credit'); break;
     case 'up-get': api.call('upscale:folder', 'get'); break;
     case 'up-folder': { const r = await api.call('upscale:folder', 'choose'); if (r) { state.up.error = r.ok ? null : r.error; if (r.ok) state.up.info = {}; renderSide(); } break; }
@@ -1047,7 +1060,7 @@ api.onExportsUpdate((d) => {
 
 async function init() {
   const d = await api.call('app:init');
-  state.settings = d.settings;
+  state.settings = d.settings; state.version = d.version;
   state.exports = d.exports || [];
   api.call('upscale:get').then(receiveUpscale);
   state.file = d.project.file;
@@ -1097,6 +1110,7 @@ async function smoke() {
       return { id, points: p.length / 3, size: s.toArray().map((v) => Math.round(v * 10) / 10), finite: p.every(Number.isFinite), flat: !!m.material.flatShading }; });
     step('sculpted shapes', built, built.every((b) => !b.missing && b.finite && b.points >= 3) && Math.abs(built[0].size[1] - 9) < 0.3 && Math.abs(built[1].size[0] - 3) < 0.01 && built[1].flat && built[2].flat && built[2].size[0] > 39);
     step('model loads and animates', { problems: stage.problems, height: Math.round(size * 100) / 100, q0, q1 }, !stage.problems.length && Math.abs(size - 1.2) < 0.02 && Math.abs(q1 - q0) > 0.5);
+    step('shows its version', $('header').querySelector('[data-a="releases"]').textContent, $('header').querySelector('[data-a="releases"]').textContent === `v${state.version}` && /^\d+\.\d+\.\d+$/.test(state.version));
     await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
     state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);
     step('ui light', await api.call('smoke:capture', 'ui-light'));
@@ -1141,6 +1155,8 @@ async function smoke() {
     const vid = $('renderVideo');
     const loaded = shown && vid && await new Promise((r) => { if (vid.readyState >= 1) return r(true); vid.onloadedmetadata = () => r(true); vid.onerror = () => r(false); setTimeout(() => r(false), 5000); });
     step('new render shown in Renders tab', { shown, loaded, size: vid ? `${vid.videoWidth}x${vid.videoHeight}` : null }, !!(shown && loaded && vid.videoWidth > 0));
+    const nameUp = () => $('header').querySelector('.title-name').textContent;
+    step('top name follows the video', nameUp(), nameUp() === fakeName.replace(/\.mp4$/, ''));
     const vb = $('viewport').getBoundingClientRect();
     step('preview takes the shape of the video', { box: vb.width / vb.height, video: vid.videoWidth / vid.videoHeight }, Math.abs(vb.width / vb.height - vid.videoWidth / vid.videoHeight) < 0.03);
     if (vid) { vid.currentTime = 1; await sleep(600); }
@@ -1237,6 +1253,7 @@ const whole = (n, legs, mistake) => `people=${n} arms=2 legs=${legs} fingers=5 s
     await waitFor(() => !state.check.running && state.check.last, 12000);
     const cast = state.check.list.map((x) => x.result);
     step('Menace and Mara rules, when picked', { ticks, cast }, ticks === '✓ Menace,✓ Mara' && cast.map((x) => x.verdict).join() === 'good,bad,unsure' && cast[1].bad.length === 2);
+    closeViewport(); step('top name goes back to the film', $('header').querySelector('.title-name').textContent, $('header').querySelector('.title-name').textContent === state.scene.film);
     document.querySelectorAll('[data-a="chk-view"]')[1].click();
     const pic = await waitFor(() => $('checkPicture') && $('checkPicture').naturalWidth > 0, 5000); await sleep(300);
     step('a checked picture opens, and the panel keeps its width', { pic, width: $('side').offsetWidth }, !!pic && $('side').offsetWidth <= 300);
