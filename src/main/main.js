@@ -604,9 +604,12 @@ ipcMain.handle('smoke:done', (_e, report) => {
 });
 
 // ---------- Window ----------
-// The size and place Shotline opens at: "window" in settings.json, or the usual size. It always fits on a screen that is there.
+// The size and place Shotline opens at: my-window.json in the Shotline folder (beside Renders) if there is one, or the usual size.
+// It always fits on a screen that is there.
 function openingBounds() {
-  const usual = { width: 1440, height: 900 }, w = settings.window;
+  const usual = { width: 1440, height: 900 };
+  let w = null;
+  try { w = JSON.parse(fs.readFileSync(path.join(homeDir(), 'my-window.json'), 'utf8')); } catch { /* none: the usual size */ }
   if (HIDDEN || !w || ![w.x, w.y, w.width, w.height].every(Number.isFinite)) return usual;
   const area = screen.getDisplayMatching(w).workArea, fit = (n, min, max) => Math.round(Math.max(min, Math.min(n, max)));
   const width = fit(w.width, 1100, area.width), height = fit(w.height, 700, area.height);
