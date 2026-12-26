@@ -1,0 +1,56 @@
+# Orange fights capoeira, blue fights drunken style. All of it is Shotline's own movement.
+film: Capoeira vs Drunken
+fps: 24
+aspect: 1.778
+lighting: day
+bloom: 0.1
+fill: 1.7
+objects:
+  - {id: floor, shape: box, position: [0, -0.05, 0], size: [22, 0.1, 16], color: '#8d8a84', texture: concrete}
+  - {id: back-wall, shape: box, position: [0, 2.4, -5], size: [22, 5, 0.2], color: '#a7a39b', texture: concrete}
+  - {id: right-wall, shape: box, position: [8, 2.4, 1], size: [0.2, 5, 12], color: '#99958d', texture: concrete}
+  - id: orange
+    shape: person
+    loose: true
+    seed: 1
+    position: [-2.7, 0, 0]
+    rotation: [0, 90, 0]
+    plain: '#e8792b'
+    moves:
+      - {t: 0.1, do: ginga, time: 2.4, who: blue}
+      - {t: 2.5, do: cartwheel, who: blue, gap: 1.35}
+      - {t: 3.85, do: ginga, time: 1.6, who: blue}
+      - {t: 6.2, do: heelspin, who: blue}
+      - {t: 6.9, do: ginga, time: 0.8, who: blue}
+      - {t: 8.0, do: esquiva, who: blue}
+      - {t: 9.3, do: kick, kind: front, leg: right, who: blue}
+      - {t: 9.85, do: ginga, time: 1.85, who: blue}
+      - {t: 12.5, do: ginga, time: 2.6, who: blue}
+      - {t: 15.9, do: ginga, time: 1.65, who: blue}
+      - {t: 18.2, do: sweep, who: blue}
+      - {t: 19.1, do: ginga, time: 5.2, who: blue}
+  - id: blue
+    shape: person
+    loose: true
+    seed: 4
+    position: [1.1, 0, 0]
+    rotation: [0, -90, 0]
+    plain: '#2f6fd0'
+    moves:
+      - {t: 0.1, do: sway, time: 5.7, who: orange}
+      - {t: 6.2, do: reel, who: orange}
+      - {t: 6.95, do: sway, time: 0.7, who: orange}
+      - {t: 8.0, do: cupfist, who: orange}
+      - {t: 8.7, do: sway, time: 0.6, who: orange}
+      - {t: 10.05, do: sway, time: 0.78, who: orange}
+      - {t: 11.7, do: lurch, who: orange}
+      - {t: 12.2, do: sway, time: 2.27, who: orange}
+      - {t: 15.1, do: cupfist, who: orange, force: 0.7}
+      - {t: 15.8, do: sway, time: 2.4, who: orange}
+      - {t: 19.8, do: rise, who: orange}
+      - {t: 22.0, do: sway, time: 2.2, who: orange}
+shots:
+  - {name: Face off, length: 5.4, move: static, camera: [-0.7, 1.35, 6.3], target: [-0.7, 0.95, 0], lens: 38}
+  - {name: Over and under, length: 5.0, move: static, camera: [-1.6, 1.3, 5.0], target: [0.3, 0.95, 0], lens: 38}
+  - {name: The lurch, length: 5.6, move: static, camera: [-0.3, 1.3, 5.4], target: [-0.3, 0.95, 0], lens: 36}
+  - {name: The sweep, length: 8.0, move: static, camera: [0.1, 0.95, 5.2], target: [-0.2, 0.75, 0], lens: 36}

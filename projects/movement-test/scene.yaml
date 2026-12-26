@@ -1,0 +1,40 @@
+film: Movement test
+fps: 24
+aspect: 1
+lighting: day
+bloom: 0.15
+fill: 1.7
+objects:
+  - {id: floor, shape: box, position: [0, -0.05, 0], size: [16, 0.1, 14], color: '#8d8a84', texture: concrete}
+  - {id: back-wall, shape: box, position: [0, 2.4, -6.2], size: [16, 5, 0.2], color: '#a7a39b', texture: concrete}
+  - {id: side-wall, shape: box, position: [-5.6, 2.4, 0], size: [0.2, 5, 14], color: '#99958d', texture: concrete}
+  - {id: beam, shape: box, position: [1.0, 3.38, -1.5], size: [0.16, 0.16, 9.4], color: '#4b4f55', finish: metal}
+  - id: bag
+    shape: group
+    position: [1.0, 3.3, 0]
+    animate: {path: [{t: 0.000, rotation: [0, 0, 0.00]}, {t: 5.750, rotation: [0, 0, 0.00]}, {t: 5.833, rotation: [0, 0, 3.82]}, {t: 5.917, rotation: [0, 0, 8.92]}, {t: 6.000, rotation: [0, 0, 13.39]}, {t: 6.083, rotation: [0, 0, 17.26]}, {t: 6.167, rotation: [0, 0, 20.52]}, {t: 6.250, rotation: [0, 0, 23.13]}, {t: 6.333, rotation: [0, 0, 25.00]}, {t: 6.417, rotation: [0, 0, 26.11]}, {t: 6.500, rotation: [0, 0, 26.40]}, {t: 6.583, rotation: [0, 0, 25.88]}, {t: 6.667, rotation: [0, 0, 24.57]}, {t: 6.750, rotation: [0, 0, 22.51]}, {t: 6.833, rotation: [0, 0, 19.76]}, {t: 6.917, rotation: [0, 0, 16.43]}, {t: 7.000, rotation: [0, 0, 12.61]}, {t: 7.083, rotation: [0, 0, 8.41]}, {t: 7.167, rotation: [0, 0, 3.99]}, {t: 7.250, rotation: [0, 0, -0.54]}, {t: 7.333, rotation: [0, 0, -5.03]}, {t: 7.417, rotation: [0, 0, -9.35]}, {t: 7.500, rotation: [0, 0, -13.35]}, {t: 7.583, rotation: [0, 0, -16.93]}, {t: 7.667, rotation: [0, 0, -18.18]}, {t: 7.750, rotation: [0, 0, -18.02]}, {t: 7.833, rotation: [0, 0, -17.31]}, {t: 7.917, rotation: [0, 0, -16.10]}, {t: 8.000, rotation: [0, 0, -14.44]}, {t: 8.083, rotation: [0, 0, -12.41]}, {t: 8.167, rotation: [0, 0, -10.06]}, {t: 8.250, rotation: [0, 0, -7.49]}, {t: 8.333, rotation: [0, 0, -4.79]}, {t: 8.417, rotation: [0, 0, -2.03]}, {t: 8.500, rotation: [0, 0, 0.68]}, {t: 8.583, rotation: [0, 0, 3.28]}, {t: 8.667, rotation: [0, 0, 5.68]}, {t: 8.750, rotation: [0, 0, 7.83]}, {t: 8.833, rotation: [0, 0, 9.66]}, {t: 8.917, rotation: [0, 0, 11.12]}, {t: 9.000, rotation: [0, 0, 12.20]}, {t: 9.083, rotation: [0, 0, 12.86]}, {t: 9.167, rotation: [0, 0, 13.10]}, {t: 9.250, rotation: [0, 0, 12.94]}, {t: 9.333, rotation: [0, 0, 12.39]}, {t: 9.417, rotation: [0, 0, 11.47]}, {t: 9.500, rotation: [0, 0, 10.24]}, {t: 9.583, rotation: [0, 0, 8.75]}, {t: 9.667, rotation: [0, 0, 7.03]}, {t: 9.750, rotation: [0, 0, 5.17]}, {t: 9.833, rotation: [0, 0, 3.21]}, {t: 9.917, rotation: [0, 0, 1.23]}, {t: 10.000, rotation: [0, 0, -0.72]}, {t: 10.083, rotation: [0, 0, -2.58]}, {t: 10.167, rotation: [0, 0, -4.29]}, {t: 10.250, rotation: [0, 0, -5.81]}, {t: 10.333, rotation: [0, 0, -7.10]}, {t: 10.417, rotation: [0, 0, -8.12]}, {t: 10.500, rotation: [0, 0, -8.86]}]}
+    children:
+      - {id: chain, shape: cylinder, position: [0, -0.58, 0], radius: 0.012, height: 1.16, color: '#8b8f96', finish: metal}
+      - {id: bag-body, shape: lathe, position: [0, -2.46, 0], profile: [[0, 0], [0.13, 0.01], [0.172, 0.07], [0.178, 0.5], [0.175, 1.0], [0.168, 1.25], [0.12, 1.31], [0, 1.32]], sides: 48, color: '#5b2a22', finish: satin}
+      - {id: bag-band, shape: lathe, position: [0, -2.46, 0], profile: [[0.176, 1.0], [0.181, 1.01], [0.179, 1.09], [0.172, 1.1]], sides: 48, color: '#d8d2c4', finish: satin}
+  - id: figure
+    shape: person
+    height: 1.82
+    position: [-1.5, 0, -4.4]
+    rotation: [0, 19, 0]
+    skin: '#8a5636'
+    hair: '#15100d'
+    coat: '#2c4257'
+    legs: '#3a4350'
+    boots: '#1c1b1b'
+    coat_length: 0.56
+    braids: 11
+    moves:
+      - {t: 0.15, do: walk, to: [0, 0, 0], speed: 1.45}
+      - {t: 4.05, do: turn, face: 90, guard: true, at: [1, 1.5, 0]}
+      - {t: 5.75, do: punch, hand: right, at: [0.825, 1.38, 0.02]}
+      - {t: 6.3, do: relax}
+      - {t: 6.5, do: look, at: [1.2, 1.5, 5]}
+      - {t: 7.61, do: hit, from: [1, 0, 0], power: 0.8, shoulder: right}
+shots:
+  - {name: Movement test, length: 10.5, move: static, camera: [0.85, 1.25, 6.2], target: [0.42, 1.0, 0], lens: 70}

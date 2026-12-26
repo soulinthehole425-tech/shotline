@@ -4,7 +4,7 @@ const YAML = require('yaml');
 const LIGHTING = ['golden-hour', 'day', 'overcast', 'blue-hour', 'night'];
 const MOVES = ['static', 'push-in', 'pull-out', 'crane-up', 'crane-down', 'orbit-left', 'orbit-right',
   'pan-left', 'pan-right', 'truck-left', 'truck-right'];
-const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'lathe', 'tube', 'mesh', 'group', 'model'];
+const SHAPES = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'lathe', 'tube', 'mesh', 'group', 'model', 'person'];
 const isNums = (v, n) => Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'number' && Number.isFinite(x));
 const FINISHES = ['matte', 'satin', 'glossy', 'metal', 'chrome', 'glass', 'cloth', 'skin'];
 const TEXTURES = ['rock', 'concrete', 'wood', 'bark', 'fabric', 'metal', 'snow', 'grass', 'skin'];
@@ -115,6 +115,34 @@ function parseScene(text) {
       if (typeof o.clip === 'string' || (typeof o.clip === 'number' && o.clip >= 0)) out.clip = o.clip;
       if (o.keep_origin === true) out.keepOrigin = true; // place the file by its own zero point instead of by its feet
       if (o.clip_speed != null) out.clip_speed = num(o.clip_speed, 1);
+    }
+    // A person who works out how to move: say what they do and when.
+    if (shape === 'person') {
+      out.height = Math.min(4, Math.max(0.5, num(o.height, 1.8))); out.seed = num(o.seed, 0);
+      out.colors = {};
+      for (const k of ['skin', 'hair', 'top', 'legs', 'boots', 'coat', 'plain']) if (typeof o[k] === 'string') out.colors[k] = o[k];
+      out.coatLength = Math.min(0.85, Math.max(0.15, num(o.coat_length, 0.6)));
+      if (o.braids) out.braids = { count: Math.round(Math.min(24, Math.max(1, num(o.braids, 9)))), length: Math.min(0.9, Math.max(0.08, num(o.braid_length, 0.34))) };
+      const needs = { walk: ['to'], turn: [], step: [], punch: ['at'], kick: ['at'], block: [], dodge: [], hit: ['from'], fall: [], rise: [], look: [], guard: [], relax: [], play: [], ginga: [], cartwheel: [], heelspin: [], sweep: [], esquiva: [], sway: [], reel: [], cupfist: [], lurch: [] };
+      if (o.loose === true) out.loose = true; // never puts up a guard after a hit
+      out.moves = (Array.isArray(o.moves) ? o.moves : []).filter((m, i) => {
+        const what = `${where} (${id}): move ${i + 1}`;
+        if (!m || !needs[m.do]) { warnings.push(`${what} needs do: ${Object.keys(needs).join(', ')}.`); return false; }
+        if (typeof m.t !== 'number' || !Number.isFinite(m.t)) { warnings.push(`${what} (${m.do}) needs t, the time in seconds.`); return false; }
+        const bad = [...(m.who ? [] : needs[m.do]), ...['at'].filter((k) => m[k] != null && !needs[m.do].includes(k))].find((k) => !isVec3(m[k]));
+        if (bad) { warnings.push(`${what} (${m.do}) needs ${bad}: [x, y, z].`); return false; }
+        if (m.who != null && typeof m.who !== 'string') { warnings.push(`${what} (${m.do}): who must be another person's id.`); return false; }
+        if (m.do === 'play') { // a recorded movement from the Movements folder
+          const f = typeof m.file === 'string' ? m.file.trim().replace(/\.fbx$/i, '') : '';
+          if (!f || /[\\/:*?"<>|]|^\.+$/.test(f)) { warnings.push(`${what} (play) needs file, the name of a movement in the Movements folder, like Fast Run.`); return false; }
+          if (m.to != null && !isVec3(m.to)) { warnings.push(`${what} (play): to must be [x, y, z].`); return false; }
+          const odd = ['time', 'rate', 'from', 'until', 'face', 'blend'].find((k) => m[k] != null && !Number.isFinite(m[k])) || (m.time != null && m.time <= 0 ? 'time' : null);
+          if (odd) { warnings.push(`${what} (play): ${odd} must be a number.`); return false; }
+          m.file = f;
+        }
+        if (m.do === 'turn' && !m.who && typeof m.face !== 'number') { warnings.push(`${what} (turn) needs face, the way to end up facing in degrees.`); return false; }
+        return true;
+      });
     }
     if (shape === 'sphere') out.radius = num(o.radius, 1);
     if (shape === 'cylinder' || shape === 'cone') { out.radius = num(o.radius, 1); out.height = num(o.height, 2); }

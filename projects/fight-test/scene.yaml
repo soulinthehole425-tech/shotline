@@ -1,0 +1,54 @@
+# Two people who aim at each other's real position and react when something lands.
+film: Fight test
+fps: 24
+aspect: 1.778
+lighting: day
+bloom: 0.1
+fill: 1.7
+objects:
+  - {id: floor, shape: box, position: [0, -0.05, 0], size: [18, 0.1, 14], color: '#8d8a84', texture: concrete}
+  - {id: back-wall, shape: box, position: [0, 2.4, -5], size: [18, 5, 0.2], color: '#a7a39b', texture: concrete}
+  - id: orange
+    shape: person
+    height: 1.8
+    seed: 1
+    position: [-1.55, 0, 0]
+    rotation: [0, 90, 0]
+    plain: '#e8792b'
+    moves:
+      - {t: 0.2, do: guard, who: blue}
+      - {t: 0.7, do: step, who: blue, gap: 0.95}
+      - {t: 2.5, do: punch, hand: left, who: blue}
+      - {t: 2.95, do: punch, hand: right, who: blue}
+      - {t: 3.75, do: dodge, way: down, who: blue}
+      - {t: 4.35, do: punch, hand: right, part: belly, who: blue}
+      - {t: 6.6, do: block, hand: left, who: blue}
+      - {t: 7.2, do: step, who: blue, gap: 0.92}
+      - {t: 7.95, do: punch, hand: left, who: blue}
+      - {t: 8.55, do: dodge, way: right, who: blue}
+      - {t: 9.15, do: punch, hand: left, kind: hook, who: blue, force: 0.6}
+      - {t: 13.0, do: step, who: blue, gap: 1.05}
+      - {t: 14.1, do: kick, leg: right, part: head, who: blue, drop: true}
+  - id: blue
+    shape: person
+    height: 1.8
+    seed: 4
+    position: [1.0, 0, 0]
+    rotation: [0, -90, 0]
+    plain: '#2f6fd0'
+    moves:
+      - {t: 0.35, do: guard, who: orange}
+      - {t: 2.5, do: block, hand: right, who: orange}
+      - {t: 2.95, do: block, hand: left, who: orange}
+      - {t: 3.75, do: punch, hand: right, who: orange}
+      - {t: 5.75, do: step, who: orange, gap: 1.05}
+      - {t: 6.6, do: kick, leg: right, who: orange}
+      - {t: 8.55, do: punch, hand: left, who: orange}
+      - {t: 10.5, do: step, who: orange, gap: 1.05}
+      - {t: 11.4, do: kick, kind: front, leg: right, who: orange}
+      - {t: 15.8, do: rise, who: orange}
+shots:
+  - {name: They meet, length: 5.2, move: static, camera: [0.1, 1.35, 5.4], target: [0.1, 0.95, 0], lens: 42}
+  - {name: Kick and counter, length: 5.2, move: static, camera: [-2.6, 1.5, 4.0], target: [0.75, 1.0, 0], lens: 44}
+  - {name: Push kick, length: 3.0, move: static, camera: [0.5, 1.25, 5.2], target: [0.5, 0.95, 0], lens: 42}
+  - {name: Knockdown, length: 5.1, move: static, camera: [2.6, 1.0, 5.2], target: [1.6, 0.75, 0], lens: 40}

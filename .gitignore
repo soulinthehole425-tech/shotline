@@ -4,3 +4,4 @@ projects/*/exports/
 out/
 dist/
 src/vendor/
+*.fbx

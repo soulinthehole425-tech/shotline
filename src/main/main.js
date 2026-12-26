@@ -25,6 +25,13 @@ const argVal = (name, argv = process.argv) => { const a = argv.find((x) => x.sta
 const PACKAGED = app.isPackaged;
 const homeDir = () => process.env.SHOTLINE_HOME || (PACKAGED ? path.join(app.getPath('documents'), 'Shotline') : path.dirname(ROOT));
 const projectsDir = () => (PACKAGED ? path.join(homeDir(), 'Projects') : path.join(ROOT, 'projects'));
+// Recorded movements the user has downloaded. Kept out of the app's own folder so they are never shared with it.
+const movementsDir = () => (PACKAGED ? path.join(homeDir(), 'Movements') : path.join(ROOT, '..', 'Movements'));
+function findMovement(name) {
+  let list = []; try { list = fs.readdirSync(movementsDir()); } catch { /* no folder yet */ }
+  const plain = (v) => v.toLowerCase().replace(/\.fbx$/, '').replace(/[^a-z0-9]+/g, ' ').trim(), hit = list.find((f) => /\.fbx$/i.test(f) && plain(f) === plain(name));
+  return hit ? path.join(movementsDir(), hit) : null;
+}
 const sampleDir = () => path.join(projectsDir(), 'last-train-north');
 function seedProjects() {
   if (!PACKAGED) return;
@@ -120,6 +127,12 @@ function readScene(initial) {
 function linkModels(list, warnings) {
   for (const o of list) {
     if (o.children) linkModels(o.children, warnings);
+    for (const m of o.shape === 'person' ? o.moves : []) {
+      if (m.do !== 'play') continue;
+      const f = findMovement(m.file);
+      if (f) m.url = `app://shotline/__movement/${encodeURIComponent(path.basename(f))}?v=${Math.round(fs.statSync(f).mtimeMs)}`;
+      else m.problem = `can't find "${m.file}.fbx" in ${path.resolve(movementsDir())}. Download it from mixamo.com and put it there.`;
+    }
     if (o.shape !== 'model' || !o.file) continue;
     const full = path.resolve(project.dir, o.file);
     let st = null;
@@ -653,6 +666,11 @@ app.whenReady().then(() => {
       const base = path.resolve(project.dir), file = path.resolve(base, rel.slice('/__project/'.length));
       if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response('Not found', { status: 404 });
       return serveFile(file, req.headers.get('range'));
+    }
+    if (rel.startsWith('/__movement/')) {
+      const file = path.join(movementsDir(), path.basename(rel));
+      if (!/\.fbx$/i.test(file) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
+      return serveFile(file, null);
     }
     if (rel.startsWith('/__exports/')) {
       const name = path.basename(rel);

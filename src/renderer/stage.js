@@ -1,5 +1,6 @@
 // Builds the 3D scene from scene.yaml data, moves the camera for each shot, and draws frames.
 import * as THREE from 'three';
+import { JOINTS, FINGERS, RATE, pieces, bakeAll } from './person.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
@@ -9,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadMovement } from './movement-file.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
@@ -217,7 +219,7 @@ function pipeFor(renderer, scene) {
   pipes.set(renderer, p);
   return p;
 }
-const SIZE = new THREE.Vector2();
+const SIZE = new THREE.Vector2(), QA = new THREE.Quaternion(), QB = new THREE.Quaternion();
 
 // Where a path puts something at film time t. Positions move at a steady speed between points; turns ease.
 function samplePath(keys, prop, t, eased) {
@@ -395,11 +397,12 @@ export class Stage {
     this.root.clear();
     for (const l of this.lamps) { this.scene.remove(l.lamp); l.lamp.dispose(); }
     this.lamps = [];
-    this.animated = []; this.limbs = []; this.mixers = []; this.byId.clear();
+    this.animated = []; this.limbs = []; this.mixers = []; this.people = []; this.byId.clear();
+    const film = data.shots.reduce((s, x) => s + x.length, 0), cast = [];
     this.problems = []; const gen = ++this.gen, pending = [];
     const make = (o, parent, walker = null) => {
       let node;
-      if (o.shape === 'group' || o.shape === 'model') node = new THREE.Group();
+      if (o.shape === 'group' || o.shape === 'model' || o.shape === 'person') node = new THREE.Group();
       else {
         let geo;
         if (o.shape === 'box') geo = o.round > 0 ? new RoundedBoxGeometry(...o.size, 3, Math.min(o.round, Math.min(...o.size) / 2)) : new THREE.BoxGeometry(...o.size);
@@ -426,11 +429,18 @@ export class Stage {
         const lamp = new THREE.PointLight(o.color, 0, o.reach, 2);
         this.scene.add(lamp); this.lamps.push({ node, lamp, power: o.light });
       }
+      if (o.shape === 'person') cast.push([node, o]);
       if (o.shape === 'model') pending.push(this.placeModel(node, o, walker, gen));
       (o.children || []).forEach((c) => make(c, node, walker));
       parent.add(node);
     };
     data.objects.forEach((o) => make(o, this.root));
+    if (cast.length) {
+      const place = () => bakeAll(cast.map(([, o]) => ({ ...o, coat: !!o.colors.coat })), film).forEach((b, i) => { this.placePerson(cast[i][0], cast[i][1], b, make); b.notes.forEach((n) => this.problems.push(`${cast[i][1].id}: ${n}`)); });
+      const recorded = cast.flatMap(([, o]) => o.moves.filter((m) => m.url).map((m) => [o.id, m]));
+      if (!recorded.length) place();
+      else pending.push(Promise.all(recorded.map(([, m]) => loadMovement(m.url).then((c) => { m.clip = c; }, (e) => { m.problem = `couldn't use ${m.file}: ${e.message || e}.`; }))).then(() => { if (this.gen === gen) { place(); this.update(this.lastT || 0); this.version++; } }));
+    }
     this.data = data;
     this.lightingName = null;
     this.ready = Promise.all(pending).then(() => {});
@@ -467,6 +477,59 @@ export class Stage {
     this.version++; // the picture changed
   }
 
+  // A person: every joint is a group, and their movement is worked out here once for the whole film.
+  placePerson(node, o, b, make) {
+    const c = o.colors, coat = c.coat, look = c.plain ? { ...Object.fromEntries(['skin', 'hair', 'top', 'sleeve', 'legs', 'boots', 'sole', 'belt'].map((k) => [k, c.plain])), plain: true } : { skin: c.skin || '#7a4b30', hair: c.hair || '#17110e', top: coat || c.top || '#b5673a', shirt: coat ? c.top || '#d9d3c6' : null, sleeve: coat || c.top || '#b5673a', legs: c.legs || '#3b3f47', boots: c.boots || '#1d1c1c', sole: '#111111', belt: coat || '#1a1716' };
+    node.position.set(0, 0, 0); node.rotation.set(0, 0, 0); // their moves already say where they are
+    const joints = JOINTS.map((n) => { const g = new THREE.Group(); g.name = `${o.id}-${n}`; g.scale.setScalar(o.height / 1.8); node.add(g); return g; });
+    pieces(look).forEach((p, i) => make({ sides: 36, glow: 0, ...p, ...(c.plain ? { color: c.plain } : {}), id: `${o.id}-piece-${i}` }, joints[JOINTS.indexOf(p.on)]));
+    const fingers = [0, 1].map((h) => FINGERS.map((f, i) => {
+      const hand = joints[JOINTS.indexOf(h ? 'hand-r' : 'hand-l')], base = new THREE.Group(), tip = new THREE.Group();
+      base.position.set(0, -0.078 + Math.abs(i - 1.3) * 0.003, f.z); tip.position.y = -f.l; hand.add(base); base.add(tip);
+      for (const [g, l, r] of [[base, f.l, f.r], [tip, f.l * 0.92, f.r * 0.9]]) make({ id: `${o.id}-finger-${h}${i}${g === tip ? 'b' : 'a'}`, shape: 'capsule', position: [0, -l / 2, 0], rotation: [0, 0, 0], color: look.skin, finish: 'skin', glow: 0, radius: r, height: l + r * 1.6, sides: 12 }, g);
+      return { base, tip, side: h ? -1 : 1, lag: i * 0.06 };
+    }));
+    const who = { b, joints, fingers };
+    const live = (points, index, m) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points * 3), 3)); g.setIndex(index); const mesh = new THREE.Mesh(g, m); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; node.add(mesh); return mesh; };
+    if (b.coat) who.coat = live(b.coat.points, b.coat.index, (() => { const m = material({ shape: 'mesh', color: coat, finish: 'cloth' }); m.side = THREE.DoubleSide; return m; })());
+    if (b.braids) { // each braid is a round, slightly beaded tube through its hanging points
+      const { count, rows } = b.braids, rings = rows * 5 + 1, n = 7, index = [];
+      for (let k = 0; k < count; k++) for (let r = 0; r < rings - 1; r++) for (let i = 0; i < n; i++) { const o0 = k * rings * n, a = o0 + r * n + i, d = o0 + r * n + (i + 1) % n; index.push(a, d, a + n, d, d + n, a + n); }
+      who.braids = live(count * rings * n, index, new THREE.MeshStandardMaterial({ color: look.hair, roughness: 0.8 })); who.ring = { rings, n };
+    }
+    this.people.push(who);
+  }
+
+  movePeople(t) {
+    for (const w of this.people) {
+      const { b } = w, f = Math.min(b.frames - 1.001, Math.max(0, t * RATE)), i = Math.floor(f), q = f - i, n = JOINTS.length * 7;
+      w.joints.forEach((g, j) => {
+        const a = i * n + j * 7, c = a + n;
+        g.position.set(lerp(b.pose[a], b.pose[c], q), lerp(b.pose[a + 1], b.pose[c + 1], q), lerp(b.pose[a + 2], b.pose[c + 2], q));
+        QA.fromArray(b.pose, a + 3); QB.fromArray(b.pose, c + 3); g.quaternion.slerpQuaternions(QA, QB, q);
+      });
+      w.fingers.forEach((hand, h) => { const k = lerp(b.curl[i * 2 + h], b.curl[i * 2 + 2 + h], q); for (const x of hand) { const u = clamp01(k + x.lag * (1 - k)); x.base.rotation.z = -x.side * u * 1.5; x.tip.rotation.z = -x.side * u * 1.75; } });
+      if (w.coat) {
+        const p = w.coat.geometry.attributes.position, d = b.coat.data, m = p.array.length;
+        for (let k = 0; k < m; k++) p.array[k] = lerp(d[i * m + k], d[i * m + m + k], q);
+        p.needsUpdate = true; w.coat.geometry.computeVertexNormals();
+      }
+      if (w.braids) {
+        const { data, count, rows, radius } = b.braids, { rings, n: sides } = w.ring, p = w.braids.geometry.attributes.position, m = count * (rows + 1) * 3; let v = 0;
+        for (let k = 0; k < count; k++) {
+          const pts = []; for (let r = 0; r <= rows; r++) { const a = i * m + (k * (rows + 1) + r) * 3; pts.push(new THREE.Vector3(lerp(data[a], data[a + m], q), lerp(data[a + 1], data[a + 1 + m], q), lerp(data[a + 2], data[a + 2 + m], q))); }
+          const line = new THREE.CatmullRomCurve3(pts), side = new THREE.Vector3(1, 0, 0);
+          for (let r = 0; r < rings; r++) {
+            const u = r / (rings - 1), c = line.getPoint(u), d = line.getTangent(u); side.addScaledVector(d, -side.dot(d)).normalize(); const up = d.clone().cross(side);
+            const R = radius * (1 - 0.35 * u) * (r % 2 ? 1.12 : 0.92) * (r === rings - 1 ? 0.15 : 1);
+            for (let s = 0; s < sides; s++) { const a = s / sides * Math.PI * 2; p.array[v++] = c.x + (side.x * Math.cos(a) + up.x * Math.sin(a)) * R; p.array[v++] = c.y + (side.y * Math.cos(a) + up.y * Math.sin(a)) * R; p.array[v++] = c.z + (side.z * Math.cos(a) + up.z * Math.sin(a)) * R; }
+          }
+        }
+        p.needsUpdate = true; w.braids.geometry.computeVertexNormals();
+      }
+    }
+  }
+
   // Move animated objects to film time t (seconds).
   update(t) {
     this.lastT = t;
@@ -481,6 +544,7 @@ export class Stage {
       const p = a.end > a.start ? clamp01((t - a.start) / (a.end - a.start)) : 1;
       a.node.position.lerpVectors(a.from, a.to, p);
     }
+    this.movePeople(t);
     // Limbs swing with the distance walked, so feet keep pace with the ground and settle when the walker stops.
     for (const l of this.limbs) {
       const m = l.walker.move, speed = (walked(m, t + 0.2) - walked(m, t - 0.2)) / 0.4;
