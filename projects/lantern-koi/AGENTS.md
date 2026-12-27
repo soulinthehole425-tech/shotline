@@ -32,6 +32,7 @@ Units are metres. **Y is up.** Positions are `[x, y, z]`. Times are seconds.
 | `film` | Title | text |
 | `fps` | Frames per second | 1–120, usually 24 |
 | `aspect` | Frame shape (width ÷ height) | 2.39 widescreen, 1.85, 1.78 (16:9), 1 (square), 0.5625 (vertical 9:16) |
+| `hide_loose` | Leave out loose hair and cloth, for a guide video | `true` or `false` |
 | `lighting` | Default lighting for every shot | `golden-hour`, `day`, `overcast`, `blue-hour`, `night` |
 | `wind_dir` | Which way the wind blows snow and rain | `[x, 0, z]`, default `[0.3, 0, 1]` |
 | `bloom` | How much bright and glowing things spill light into the air | `0`–`1`, default `0.4` |
@@ -43,7 +44,7 @@ A list under `objects:`. Every object has an `id` (unique, used by `follow`), a 
 
 | Key | Applies to | Meaning |
 |---|---|---|
-| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `lathe`, `tube`, `mesh` (sculpted shapes, see below), `group`, `model` |
+| `shape` | all | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `lathe`, `tube`, `mesh` (sculpted shapes, see below), `person` (moves by themselves, see below), `group`, `model` |
 | `position` | all | `[x, y, z]` of the centre (for a group: its origin) |
 | `rotation` | all | `[x, y, z]` in degrees |
 | `color` | all | hex like `"#2b211f"` (quote it) |
@@ -104,7 +105,57 @@ Example, a fish swimming along +x (nose at the group's origin):
 The **Lantern Koi** project is a full example built this way.
 
 Build anything from these: a car is a group of boxes plus cylinder wheels (`rotation: [90, 0, 0]`),
-a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinder body, sphere head).
+a tree is a cylinder trunk plus a cone. For people, use `shape: person` below.
+
+### People who move by themselves
+
+Use `shape: person` for anybody who walks, fights, sits on a bike or climbs over something. Say what they do and when,
+and Shotline works out the weight, the feet, the knees and the timing. Don't move a person with `animate`.
+At rotation `[0, 0, 0]` they face +z.
+
+```yaml
+  - id: rider
+    shape: person
+    height: 1.8
+    position: [0, 0, 0]
+    rotation: [0, 90, 0]
+    skin: "#8a5636"
+    top: "#c96a2b"
+    legs: "#2b2f38"
+    moves:
+      - {t: 0, do: sit, on: bike, seat: [0, 0.78, -0.24], grips: [[0.32, 1.03, 0.3], [-0.32, 1.03, 0.3]]}
+      - {t: 0.7, do: off, side: left}
+      - {t: 3.3, do: walk, to: [-4.2, 0, -1.6]}
+```
+
+Colours: `skin`, `hair`, `top`, `legs`, `boots`, `coat`, or `plain` for one colour all over. Also `coat_length`, `braids` (how many) and `braid_length`.
+
+Every move has `t` (seconds) and `do`. `who: other-id` aims it at another person. `at` and `to` are places, `[x, y, z]`.
+
+| `do` | What happens | Also takes |
+|---|---|---|
+| `walk` | Walks to `to`, turning first if needed | `speed` (metres a second, usually 1.35) |
+| `turn` | Turns on the spot to `face` (degrees) or `who` | `guard: true` |
+| `look` | Eyes and head go to `at` or `who` | |
+| `sit` | Sits astride something. `seat` and `grips` are measured from the thing in `on` | `on`, `grips` (left hand, then right) |
+| `off` | Gets off it, leg over the back. Takes about 2.8 s | `side: left` or `right` |
+| `over` | Walks up to `what` and steps over it. Up to 0.68 m high and 0.45 m deep | `lead: left` or `right`, `to` |
+| `guard`, `relax` | Hands up, hands down | `who` |
+| `step` | A fighter's step, `gap` metres from `who` | `gap`, `to` |
+| `punch` | Lands at time `t` on `who` or `at` | `hand`, `part`, `kind: hook`, `power` |
+| `kick` | Lands at time `t` | `leg`, `part`, `kind: front`, `drop: true` knocks them down |
+| `block`, `dodge` | Stops or slips a blow that lands at the same `t` | `hand`; `way: left`, `right` or `down` |
+| `hit`, `fall`, `rise` | Takes a blow, goes down, gets up | `from`, `power` |
+| `ginga`, `armada`, `negativa`, `cartwheel`, `heelspin`, `sweep`, `esquiva` | Capoeira | `who` |
+| `play` | A recorded movement from the Movements folder | `file`, `to`, `time`, `from`, `until` |
+
+- **Movement check.** Shotline lists problems under the preview with the time of each one: hips dropping, a leg that looks
+  straight while it lifts, a foot sliding, a leg going into an object. Fix every line you can before saying you're done.
+- A knee pointing straight at the camera looks like a straight leg. If the check says so, move the camera to the side a little.
+- For a guide video that goes to a video AI, put `hide_loose: true` at the top of the film. It leaves out braids, coat tails
+  and any object marked `loose_part: true`, because the AI copies them stiff.
+- `movement: classic` at the top keeps the older movement. It is only there so films made before stay the same. Don't use it in new films.
+- A person can't climb stairs or stand on a higher level yet, and `shape: model` files aren't checked for touching.
 
 ### Making it look good
 
@@ -112,7 +163,7 @@ a tree is a cylinder trunk plus a cone, a person is a capsule-ish stack (cylinde
   armour `finish: glossy`, clothes `finish: cloth, texture: fabric`, faces and hands `finish: skin`, the ground `texture: grass` or `concrete`.
 - Round box edges a little (`round: 0.02` on small props, `0.1` on buildings).
 - Use `glow` for anything that gives off light: it blooms softly into the air around it.
-- Build characters from sculpted shapes: `lathe` bodies and heads, `tube` limbs and hair, `mesh` capes and blades.
+- Build creatures, armour, props and anybody `shape: person` can't be from sculpted shapes: `lathe` bodies and heads, `tube` limbs and hair, `mesh` capes and blades.
   Match the person's character sheet: skin tone, hair, outfit colours, and which arm or hand is different.
 - Use `shape: model` only for a `.glb` the person has put in `models/` and asked you to use. Don't make, suggest or
   download models. A file Shotline can't find shows as a pink stand-in, with a note under the preview.
