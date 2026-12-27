@@ -29,4 +29,12 @@ ok('stays down, then gets up', up.joints[210].P[1] < 0.2 && up.joints[419].P[1] 
 for (const [what, v] of [['a file that is not a movement', buf('hello')], ['an empty file', new ArrayBuffer(0)], ['the wrong skeleton', buf(text.walk.replaceAll('Hips', 'Middle'))]]) { let m = ''; try { readMovement(v); } catch (x) { m = x.message; } ok(`explains ${what}`, m.length > 20, m); }
 const y = (m) => parseScene(`film: x\nobjects:\n  - id: a\n    shape: person\n    moves:\n      - {t: 1, do: play, ${m}}\nshots:\n  - {name: a, length: 2, camera: [0, 1, 4], target: [0, 1, 0]}\n`);
 ok('takes a good line', !y('file: Fast Run').warnings.length, y('file: Fast Run').warnings.join()); ok('refuses other folders', y('file: ../secret').warnings.length === 1); ok('refuses a bad number', y('file: Fast Run, rate: fast').warnings.length === 1);
+// Off a bike, across a wall and past a fence: the movement check must find nothing. Walking straight through the wall, it must.
+const { spaceOf } = await import(new URL('src/renderer/solids.js', root)), wall = (h, d) => ({ id: 'wall', shape: 'box', size: [2.4, h, d], position: [0, h / 2, 0], rotation: [0, 0, 0], scale: 1 }), eye = () => [-0.9, 1.35, 6.2];
+const across = (h, d, moves) => person.bakeAll([who('x', moves, { position: [0, 0, -1.6] })], 7, spaceOf([wall(h, d)], eye))[0], said = (b) => (b.check || []).map((c) => c.say);
+for (const [n, h, d] of [['wall', 0.5, 0.2], ['fence', 0.66, 0.06]]) { const b = across(h, d, [{ t: 0.4, do: 'over', what: 'wall' }]), j = jump(b); ok(`steps over a ${n} cleanly`, !b.notes.length && !said(b).length && j[0] < 0.08, [...b.notes, ...said(b), `sharpest ${(j[0] * 100).toFixed(1)} cm`].join(' | ')); }
+{ const b = across(0.5, 0.2, [{ t: 0.4, do: 'walk', to: [0, 0, 2] }]); ok('notices a walk through a wall', said(b).some((t) => /into wall/.test(t)), `${said(b).length} warnings`); }
+{ const b = across(0.95, 0.2, [{ t: 0.4, do: 'over', what: 'wall' }]); ok('says when a wall is too tall', b.notes.some((t) => /too tall/.test(t))); }
+{ const y = fs.readFileSync(new URL('projects/bike-test/scene.yaml', root), 'utf8'), r = parseScene(y), b = person.bakeAll(r.scene.objects.filter((o) => o.shape === 'person'), 8, spaceOf(r.scene.objects, () => r.scene.shots[0].camera))[0], j = jump(b);
+  ok('gets off a bike and walks away cleanly', !r.warnings.length && !b.notes.length && !said(b).length && j[0] < 0.08, [...r.warnings, ...b.notes, ...said(b), `sharpest ${(j[0] * 100).toFixed(1)} cm`].join(' | ')); }
 process.exit(bad ? 1 : 0);

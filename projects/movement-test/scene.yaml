@@ -1,4 +1,5 @@
 film: Movement test
+movement: classic # made before the newer movement; keeps this film looking the same
 fps: 24
 aspect: 1
 lighting: day

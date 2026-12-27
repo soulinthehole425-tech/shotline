@@ -1,6 +1,8 @@
 // Builds the 3D scene from scene.yaml data, moves the camera for each shot, and draws frames.
 import * as THREE from 'three';
 import { JOINTS, FINGERS, RATE, pieces, bakeAll } from './person.js';
+import { bakeAll as classicBake } from './classic/person.js';
+import { spaceOf } from './solids.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
@@ -10,6 +12,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadBody, buildBody, poseBody } from './body.js';
 import { loadMovement } from './movement-file.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -400,7 +403,9 @@ export class Stage {
     this.animated = []; this.limbs = []; this.mixers = []; this.people = []; this.byId.clear();
     const film = data.shots.reduce((s, x) => s + x.length, 0), cast = [];
     this.problems = []; const gen = ++this.gen, pending = [];
+    const bare = data.hideLoose === true || this.hideLoose === true; // guide videos for a video AI: loose hair and cloth come out stiff there
     const make = (o, parent, walker = null) => {
+      if (bare && o.loosePart) return;
       let node;
       if (o.shape === 'group' || o.shape === 'model' || o.shape === 'person') node = new THREE.Group();
       else {
@@ -436,10 +441,15 @@ export class Stage {
     };
     data.objects.forEach((o) => make(o, this.root));
     if (cast.length) {
-      const place = () => bakeAll(cast.map(([, o]) => ({ ...o, coat: !!o.colors.coat })), film).forEach((b, i) => { this.placePerson(cast[i][0], cast[i][1], b, make); b.notes.forEach((n) => this.problems.push(`${cast[i][1].id}: ${n}`)); });
+      // Where the camera is, so a bent leg can be checked the way the shot sees it.
+      const lens = new THREE.PerspectiveCamera(), eyes = new Map(), eye = (t) => { const k = Math.round(t * 30); if (!eyes.has(k)) { const s = this.shotAt(k / 30); this.frameShot(lens, data.shots[s.index], s.local, data.aspect, k / 30, 0); eyes.set(k, lens.position.toArray()); } return eyes.get(k); };
+      this.data = data; this.root.updateMatrixWorld(true);
+      const people = () => cast.map(([, o]) => ({ ...o, coat: !!o.colors.coat && !bare, braids: bare ? null : o.braids })), bake = () => (data.movement === 'classic' ? classicBake(people(), film) : bakeAll(people(), film, spaceOf(data.objects, eye)));
+      const place = () => bake().forEach((b, i) => { this.placePerson(cast[i][0], cast[i][1], b, make); b.notes.forEach((n) => this.problems.push(`${cast[i][1].id}: ${n}`)); (b.check || []).forEach((c) => this.problems.push(`Movement check, ${cast[i][1].id} at ${c.t.toFixed(1)} s: ${c.say}`)); });
       const recorded = cast.flatMap(([, o]) => o.moves.filter((m) => m.url).map((m) => [o.id, m]));
-      if (!recorded.length) place();
-      else pending.push(Promise.all(recorded.map(([, m]) => loadMovement(m.url).then((c) => { m.clip = c; }, (e) => { m.problem = `couldn't use ${m.file}: ${e.message || e}.`; }))).then(() => { if (this.gen === gen) { place(); this.update(this.lastT || 0); this.version++; } }));
+      const skins = cast.filter(([, o]) => o.body === 'real').slice(0, 1).map(([, o]) => loadBody().then((d) => { this.body = d; }, (e) => { this.problems.push(`${o.id}: couldn't use the real body (${e.message || e}).`); }));
+      if (!recorded.length && !skins.length) place();
+      else pending.push(Promise.all(skins.concat(recorded.map(([, m]) => loadMovement(m.url).then((c) => { m.clip = c; }, (e) => { m.problem = `couldn't use ${m.file}: ${e.message || e}.`; })))).then(() => { if (this.gen === gen) { place(); this.update(this.lastT || 0); this.version++; } }));
     }
     this.data = data;
     this.lightingName = null;
@@ -482,14 +492,14 @@ export class Stage {
     const c = o.colors, coat = c.coat, look = c.plain ? { ...Object.fromEntries(['skin', 'hair', 'top', 'sleeve', 'legs', 'boots', 'sole', 'belt'].map((k) => [k, c.plain])), plain: true } : { skin: c.skin || '#7a4b30', hair: c.hair || '#17110e', top: coat || c.top || '#b5673a', shirt: coat ? c.top || '#d9d3c6' : null, sleeve: coat || c.top || '#b5673a', legs: c.legs || '#3b3f47', boots: c.boots || '#1d1c1c', sole: '#111111', belt: coat || '#1a1716' };
     node.position.set(0, 0, 0); node.rotation.set(0, 0, 0); // their moves already say where they are
     const joints = JOINTS.map((n) => { const g = new THREE.Group(); g.name = `${o.id}-${n}`; g.scale.setScalar(o.height / 1.8); node.add(g); return g; });
-    pieces(look).forEach((p, i) => make({ sides: 36, glow: 0, ...p, ...(c.plain ? { color: c.plain } : {}), id: `${o.id}-piece-${i}` }, joints[JOINTS.indexOf(p.on)]));
-    const fingers = [0, 1].map((h) => FINGERS.map((f, i) => {
+    if (o.body !== 'real') pieces(look).forEach((p, i) => make({ sides: 36, glow: 0, ...p, ...(c.plain ? { color: c.plain } : {}), id: `${o.id}-piece-${i}` }, joints[JOINTS.indexOf(p.on)]));
+    const fingers = o.body === 'real' ? [] : [0, 1].map((h) => FINGERS.map((f, i) => {
       const hand = joints[JOINTS.indexOf(h ? 'hand-r' : 'hand-l')], base = new THREE.Group(), tip = new THREE.Group();
       base.position.set(0, -0.078 + Math.abs(i - 1.3) * 0.003, f.z); tip.position.y = -f.l; hand.add(base); base.add(tip);
       for (const [g, l, r] of [[base, f.l, f.r], [tip, f.l * 0.92, f.r * 0.9]]) make({ id: `${o.id}-finger-${h}${i}${g === tip ? 'b' : 'a'}`, shape: 'capsule', position: [0, -l / 2, 0], rotation: [0, 0, 0], color: look.skin, finish: 'skin', glow: 0, radius: r, height: l + r * 1.6, sides: 12 }, g);
       return { base, tip, side: h ? -1 : 1, lag: i * 0.06 };
     }));
-    const who = { b, joints, fingers };
+    const who = { b, joints, fingers, size: o.height / 1.8 };
     const live = (points, index, m) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points * 3), 3)); g.setIndex(index); const mesh = new THREE.Mesh(g, m); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; node.add(mesh); return mesh; };
     if (b.coat) who.coat = live(b.coat.points, b.coat.index, (() => { const m = material({ shape: 'mesh', color: coat, finish: 'cloth' }); m.side = THREE.DoubleSide; return m; })());
     if (b.braids) { // each braid is a round, slightly beaded tube through its hanging points
@@ -498,6 +508,7 @@ export class Stage {
       who.braids = live(count * rings * n, index, new THREE.MeshStandardMaterial({ color: look.hair, roughness: 0.8 })); who.ring = { rings, n };
     }
     this.people.push(who);
+    if (o.body === 'real' && this.body) { who.skin = buildBody(this.body, { build: o.build, face: o.face, wear: c.plain ? { skin: c.skin || '#7a4b30', hair: c.hair || '#17110e', top: c.plain, legs: c.legs || '#2b2f38', boots: c.boots || '#e6e2da' } : look }, (() => { const m = material({ shape: 'mesh', color: '#ffffff', finish: 'matte' }); m.vertexColors = true; return m; })()); node.add(who.skin); }
   }
 
   movePeople(t) {
@@ -509,6 +520,7 @@ export class Stage {
         QA.fromArray(b.pose, a + 3); QB.fromArray(b.pose, c + 3); g.quaternion.slerpQuaternions(QA, QB, q);
       });
       w.fingers.forEach((hand, h) => { const k = lerp(b.curl[i * 2 + h], b.curl[i * 2 + 2 + h], q); for (const x of hand) { const u = clamp01(k + x.lag * (1 - k)); x.base.rotation.z = -x.side * u * 1.5; x.tip.rotation.z = -x.side * u * 1.75; } });
+      if (w.skin) poseBody(this.body, w.skin, (n) => { const g = w.joints[JOINTS.indexOf(n)]; return { p: g.position, q: g.quaternion }; }, w.size, [0, 1].map((h) => lerp(b.curl[i * 2 + h], b.curl[i * 2 + 2 + h], q)));
       if (w.coat) {
         const p = w.coat.geometry.attributes.position, d = b.coat.data, m = p.array.length;
         for (let k = 0; k < m; k++) p.array[k] = lerp(d[i * m + k], d[i * m + m + k], q);

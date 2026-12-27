@@ -4,6 +4,8 @@
 // Facing +Z at rotation 0; the person's left is +X. Plain maths only, so it can be tested without a screen.
 
 import { STYLES, G } from './fight-styles.js';
+import { seated, off, over } from './legs-over.js';
+import { checkMovement, legPoints, kneeAngle } from './movement-check.js';
 
 export const RATE = 60;
 const RAD = Math.PI / 180;
@@ -183,9 +185,11 @@ function fit(rec) {
   fitted.set(rec, v); return v;
 }
 const PARTS = ['up', 'fore', 'pole', 'hd', 'knee'];
+// A limb going from one side to the opposite one swings round the outside instead of cutting through the joint.
+const out3 = (o, x) => qrot(o.qc, [x, 0.1, 0.35]), ROUND = { up: out3, fore: out3, hd: out3, pole: (o, x) => qrot(o.qc, [x * 0.3, -0.5, -0.8]), knee: (o) => qrot(o.qp, [0, 0, 1]) };
 function between(A, Z, q) { // two moments of a recording, mixed
   const o = { P: mix3(A.P, Z.P, q), qp: slerp(A.qp, Z.qp, q), qc: slerp(A.qc, Z.qc, q), qh: slerp(A.qh, Z.qh, q) };
-  for (const m of ['l', 'r']) { const a = A[m], b = Z[m]; o[m] = { ankle: mix3(a.ankle, b.ankle, q), foot: slerp(a.foot, b.foot, q), curl: mix(a.curl, b.curl, q) }; for (const n of PARTS) o[m][n] = norm(mix3(a[n], b[n], q)); }
+  for (const m of ['l', 'r']) { const a = A[m], b = Z[m]; o[m] = { ankle: mix3(a.ankle, b.ankle, q), foot: slerp(a.foot, b.foot, q), curl: mix(a.curl, b.curl, q) }; for (const n of PARTS) { const far = (1 - dot(a[n], b[n])) / 2, round = 3.2 * q * (1 - q) * far * far; o[m][n] = norm(round < 1e-4 ? mix3(a[n], b[n], q) : add(mix3(a[n], b[n], q), mul(ROUND[n](o, m === 'l' ? 1 : -1), round))); } }
   return o;
 }
 // Where the recording is at time t of the film, placed in the world. p comes from plan().
@@ -210,19 +214,23 @@ function authored(style, about) {
   const T = {}, of = (n, i, rest) => (T[n + i] = T[n + i] || new Track(rest)), S = about.S, last = {};
   const keyAll = (n, t, v, rest) => v.forEach((x, i) => of(n, i, rest ? rest[i] : x).key(t, x));
   for (const f of ['l', 'r']) { keyAll(`f${f}`, 0, [...S[f], 0]); last[f] = [...S[f], 0]; }
-  const pose = (t, v) => { for (const n in v) { const hand = /^[lr][hH]$/.test(n); if (hand) of(`w${n[0]}`, 0).key(t, n[1] === 'H' ? 1 : 0); keyAll(n, t, [].concat(v[n])); } };
+  const pace = style.pace || 1, pose = (t, v) => { t *= pace; for (const n in v) { const hand = /^[lr][hH]$/.test(n); if (hand) of(`w${n[0]}`, 0).key(t, n[1] === 'H' ? 1 : 0); keyAll(n, t, [].concat(v[n])); } };
   // to: [x, z, yaw]; heel: how far the heel stays up after landing; via: [time, x, height, z] on the way (or [time, x, height] when z does not change)
   const foot = (f, t0, t1, to, up = 0.06, heel = 0, via = null) => {
-    const a = last[f], yaw = a[3] + ((to[2] - a[3] + 540) % 360 + 360) % 360 - 180, turnTo = Math.abs(to[2]) > 180 || via ? to[2] : yaw, b = [to[0], G + (heel ? 0.135 * Math.sin(heel * RAD) : 0), to[1], turnTo, heel], k = [0, 1, 2, 3, 4].map((i) => of(`f${f}`, i));
+    t0 *= pace; t1 *= pace; if (via) via = via.map((v) => [v[0] * pace, ...v.slice(1)]);
+    const a = last[f], yaw = a[3] + ((to[2] - a[3] + 540) % 360 + 360) % 360 - 180, turnTo = Math.abs(to[2]) > 180 || via ? to[2] : yaw, b = [to[0], G + (heel > 0 ? 0.135 * Math.sin(heel * RAD) : heel ? 0.055 * Math.sin(-heel * RAD) : 0), to[1], turnTo, heel], k = [0, 1, 2, 3, 4].map((i) => of(`f${f}`, i));
     k.forEach((q, i) => q.key(t0, a[i]));
     if (via) for (const v of via) { k[0].key(v[0], v[1]); k[1].key(v[0], v[2]); if (v.length > 3) k[2].key(v[0], v[3]); }
     else { const far = Math.hypot(b[0] - a[0], b[2] - a[2]); k[1].key((t0 + t1) / 2, Math.max(a[1], b[1]) + up * Math.min(1, 0.3 + far * 2)); k[4].key(t0 + (t1 - t0) * 0.35, 24 * Math.min(1, far * 2)); }
     k.forEach((q, i) => q.key(t1, b[i])); last[f] = b;
   };
-  const seconds = style.make({ ...about, pose, foot }) || about.time, n = Math.round(seconds * RATE) + 1, rows = [], raw = [], L = (B.thigh + B.shin) * 0.992;
+  const seconds = (style.make({ ...about, time: about.time / pace, pose, foot }) || about.time / pace) * pace, n = Math.round(seconds * RATE) + 1, rows = [], raw = [], L = (B.thigh + B.shin) * 0.992;
   const val = (name, t, rest, m = 3) => (T[`${name}0`] ? [...Array(m).keys()].map((i) => T[`${name}${i}`].at(t)) : rest);
+  // Nothing in a body starts or stops together: hips lead, the chest follows, the hands come last and swing a touch past.
+  const heavy = (name, rest, speed, damp) => { const rows = Array.from({ length: n }, (_, i) => val(name, i / RATE, rest)); if (style.crisp) return rows; const by = [0, 1, 2].map((k) => trail(rows.map((v) => v[k]), speed, damp)); return rows.map((_, i) => by.map((r) => r[i])); };
+  const chest = heavy('ch', [0, 0, 0], 19, 0.62), skull = heavy('hd', [0, 0, 0], 24, 0.8), palm = { l: heavy('lh', [0.2, 0.1, 0.25], 14, 0.56), r: heavy('rh', [-0.2, 0.1, 0.25], 12.6, 0.52) };
   for (let i = 0; i < n; i++) {
-    const t = i / RATE, P = val('p', t, [0, 0.83, 0]), qp = euler(...val('hip', t, [0, 0, 0])), qc = euler(...val('ch', t, [0, 0, 0])), qh = euler(...val('hd', t, [0, 0, 0])), f = { l: val('fl', t, null, 5), r: val('fr', t, null, 5) }, row = { P, qp, qc, qh };
+    const t = i / RATE, P = val('p', t, [0, 0.83, 0]), qp = euler(...val('hip', t, [0, 0, 0])), qc = euler(...chest[i]), qh = euler(...skull[i]), f = { l: val('fl', t, null, 5), r: val('fr', t, null, 5) }, row = { P, qp, qc, qh };
     const hip = (m) => add(P, qrot(qp, [(m === 'l' ? 1 : -1) * B.hipW, B.hipY, 0]));
     for (let k = 0; k < 40; k++) { // sink until both standing legs reach
       let sink = 0; for (const m of ['l', 'r']) if (f[m][1] < 0.17) sink = Math.max(sink, len(sub(hip(m), f[m])) - L); if (sink <= 1e-4) break; P[1] -= sink * 1.1;
@@ -235,14 +243,14 @@ function authored(style, about) {
   const spots = {}, ways = {};
   for (const m of ['l', 'r']) {
     const sx = m === 'l' ? 1 : -1;
-    spots[m] = raw.map(({ row, C, f, t, hip }) => { const { qp, qc } = row, sh = add(C, qrot(qc, [sx * B.shW, B.shY - 0.012, 0])), w = T[`w${m}0`] ? smooth(T[`w${m}0`].at(t)) : 0, near = add(C, qrot(qc, val(`${m}h`, t, [sx * 0.2, 0.1, 0.25]))), aimed = mix3(near, val(`${m}H`, t, near), w), close = Math.max(0, 0.24 - len(sub(aimed, sh))), hand = add(aimed, mul(norm(qrot(qc, [sx * 0.35, 0, 1])), close)) /* never through the shoulder */, A = [f[m][0], f[m][1], f[m][2]], fy = f[m][3] * RAD, air = smooth((A[1] - 0.2) / 0.25); return { sh, w, hand, A, air, h: hip(m), knee: norm(add(add(mul([Math.sin(fy), 0, Math.cos(fy)], 0.7 * (1 - air)), qrot(qp, [sx * 0.12, 0, 0.6])), [0, 0.1, 0])), elbow: qrot(qc, [sx * 0.75, -0.5, -0.45]) }; });
+    spots[m] = raw.map(({ row, C, f, t, hip }, i) => { const { qp, qc } = row, sh = add(C, qrot(qc, [sx * B.shW, B.shY - 0.012, 0])), w = T[`w${m}0`] ? smooth(T[`w${m}0`].at(t)) : 0, near = add(C, qrot(qc, palm[m][i])), aimed = mix3(near, val(`${m}H`, t, near), w), close = Math.max(0, 0.24 - len(sub(aimed, sh))), hand = add(aimed, mul(norm(qrot(qc, [sx * 0.35, 0, 1])), close)) /* never through the shoulder */, A = [f[m][0], f[m][1], f[m][2]], fy = f[m][3] * RAD, air = smooth((A[1] - 0.2) / 0.25); return { sh, w, hand, A, air, h: hip(m), knee: norm(mix3(norm(add(add(mul([Math.sin(fy), 0, Math.cos(fy)], 0.7 * (1 - air)), qrot(qp, [sx * 0.12, 0, 0.6])), [0, 0.1, 0])), T[`k${m}0`] ? norm(T[`k${m}0`] && [0, 1, 2].map((c) => T[`k${m}${c}`].at(t))) : [0, 0, 1], T[`k${m}w0`] ? sat(T[`k${m}w0`].at(t)) : 0)), elbow: qrot(qc, style.crisp || style.wide ? [sx * 0.75, -0.5, -0.45] : [sx * 0.2, -0.55, -0.8]) }; });
     ways[m] = { elbow: flatten(spots[m].map((v) => [norm(sub(v.hand, v.sh)), v.elbow])), knee: flatten(spots[m].map((v) => [norm(sub(v.A, v.h)), v.knee])) };
   }
   for (let i = 0; i < n; i++) {
     const { row, f, t } = raw[i], { qp } = row;
     for (const m of ['l', 'r']) {
       const { sh, w, hand, A, air, h } = spots[m][i], a = reach(sh, hand, B.arm, B.fore, ways[m].elbow[i]), fore = norm(sub(a.end, a.mid)), floor = w * smooth((0.2 - hand[1]) / 0.1), g = reach(h, A, B.thigh, B.shin, ways[m].knee[i]), ground = euler(f[m][3], f[m][4], 0), sky = qmul(bone(norm(sub(g.end, g.mid)), g.pole), turn(0, 22));
-      row[m] = { up: norm(sub(a.mid, sh)), fore, pole: a.pole, hd: norm(mix3(fore, norm(add(mul([fore[0], 0, fore[2]], 1), qrot(qp, [0, 0, -0.35]))), floor)), curl: T[`${m}c0`] ? mix(T[`${m}c0`].at(t), 0, floor) : 0.3, ankle: g.end, knee: g.pole, foot: slerp(ground, sky, air) };
+      row[m] = { up: norm(sub(a.mid, sh)), fore, pole: a.pole, hd: norm(mix3(fore, norm(add(mul([fore[0], 0, fore[2]], 1), qrot(qp, [0, 0, -0.35]))), floor)), curl: T[`${m}c0`] ? mix(T[`${m}c0`].at(t), 0, floor) : 0.3, ankle: g.end, knee: g.pole, foot: slerp(ground, sky, air), flat: [f[m][3], f[m][4]] };
     }
     rows.push(row);
   }
@@ -251,12 +259,13 @@ function authored(style, about) {
 const HITS = { ankle: ['ankl', [0, 0.03, 0], 0.05], head: ['head', [0, 0.01, 0.02], 0.1], chest: ['C', [0, 0.23, 0], 0.13], belly: ['C', [0, 0.02, 0], 0.115], ribs: ['C', [0, 0.1, 0], 0.15], leg: ['P', [0, -0.3, 0], 0.09] };
 
 // others: everybody else in the film as they were worked out last time round, so people can aim at each other.
-function plan(o, end, others = {}) {
+// space: the solid things around them and where the camera is, so legs can keep clear and bends can be seen.
+function plan(o, end, others = {}, space = {}) {
   const s = (o.height || 1.8) / 1.8, k = 1 / s; // worked out at 1.8 m, then sized
   const zero = (...n) => Object.fromEntries(n.map((x) => [x, new Track()]));
-  const T = { x: new Track(o.position[0] * k), z: new Track(o.position[2] * k), yaw: new Track(o.rotation[1]), crouch: new Track(0.012), ...zero('hips', 'chest', 'lean', 'side', 'pelvisLean', 'hipRoll', 'fwd', 'slide', 'nod', 'tip', 'guard', 'reachL', 'reachR', 'wild', 'spinl', 'spinr', 'heell', 'heelr', 'floor', 'low', 'lie', 'flop'),
+  const T = { x: new Track(o.position[0] * k), z: new Track(o.position[2] * k), yaw: new Track(o.rotation[1]), crouch: new Track(0.012), ...zero('hips', 'chest', 'lean', 'side', 'pelvisLean', 'hipRoll', 'fwd', 'slide', 'nod', 'tip', 'guard', 'reachL', 'reachR', 'wild', 'spinl', 'spinr', 'heell', 'heelr', 'floor', 'low', 'lie', 'flop', 'shift'),
     handL: new Track3([0.1, 0.33, 0.27]), handR: new Track3([-0.1, 0.33, 0.24]), elbowL: new Track(), elbowR: new Track(), wildL: new Track3([0.5, 0.25, 0.2]), wildR: new Track3([-0.5, 0.25, 0.2]), curlL: new Track(0.32), curlR: new Track(0.32), breath: new Track(1) };
-  const steps = { l: [], r: [] }, looks = [{ t: -1, at: null }], aims = [], kicks = [], notes = [], plays = [], strikes = [];
+  const steps = { l: [], r: [] }, looks = [{ t: -1, at: null }], aims = [], kicks = [], notes = [], plays = [], strikes = [], lifts = [], sits = [];
   const st = { x: o.position[0] * k, z: o.position[2] * k, yaw: o.rotation[1], fight: false, feet: false, free: 0 };
   const out = (x, z, yaw, dx, dz) => [x + Math.cos(yaw * RAD) * dx + Math.sin(yaw * RAD) * dz, z - Math.sin(yaw * RAD) * dx + Math.cos(yaw * RAD) * dz];
   const stance = (f, fight, x = st.x, z = st.z, yaw = st.yaw) => {
@@ -301,10 +310,15 @@ function plan(o, end, others = {}) {
     T.x.hold(t); T.z.hold(t); st.x = T.x.at(t); st.z = T.z.at(t); st.yaw = p.own ? p.face : near(Math.atan2(F[0], F[2]) / RAD, st.yaw); T.yaw.key(t, st.yaw); st.free = t;
     for (const f of ['l', 'r']) { const w = qrot(E[f].foot, [0, 0, 1]), to = { at: [E[f].ankle[0], E[f].ankle[2]], yaw: Math.atan2(w[0], w[2]) / RAD }; steps[f] = steps[f].filter((q) => q.t0 < t - 0.001); const q = steps[f][steps[f].length - 1]; if (q && q.t1 > t) { q.t1 = t; q.to = to; } feet[f] = to; }
   };
-  const startOf = (m) => m.t - ((STYLES[m.do] && STYLES[m.do].lead) || 0);
-  for (const m of o.moves.slice().sort((a, b) => startOf(a) - startOf(b))) {
-    const t = ['walk', 'turn', 'step'].includes(m.do) ? Math.max(m.t, st.free) : m.t;
+  const startOf = (m) => { const y = STYLES[m.do]; return m.t - ((y && y.lead) || 0) * ((y && y.pace) || 1); };
+  const legOver = overs({ o, k, s, st, T, plays, steps, feet, notes, lifts, sits, space, step, go, relax, cut, near, out, watch });
+  const queue = o.moves.slice().sort((a, b) => startOf(a) - startOf(b));
+  while (queue.length) {
+    const m = queue.shift();
+    const t = ['walk', 'turn', 'step', 'off', 'over'].includes(m.do) ? Math.max(m.t, st.free) : m.t;
     const lying = plays[plays.length - 1]; if (lying && lying.t1 === Infinity && m.do !== 'look') { lying.t1 = t; if (m.do === 'rise' && lying.faceDown) notes.push(`rise at ${m.t} s: they are lying on their front, and rise only works from the back. Play a recorded get-up instead.`); }
+    if (st.seat && !['off', 'look', 'sit'].includes(m.do)) { notes.push(`${m.do} at ${m.t} s: they are sitting. Add an off first.`); continue; }
+    if (['sit', 'off', 'over'].includes(m.do)) { const first = legOver(m, t); if (first) queue.unshift(first, m); continue; }
     if (st.down && !['rise', 'look', 'play'].includes(m.do)) { notes.push(`${m.do} at ${m.t} s: they are on the floor. Add a rise first.`); continue; }
     const style = STYLES[m.do];
     if (style) {
@@ -315,10 +329,10 @@ function plan(o, end, others = {}) {
       const b = m.who && body(m.who, m.t), D = b ? Math.hypot(b.root[0] - st.x, b.root[2] - st.z) : 1.2; let yaw = b ? near(Math.atan2(b.root[0] - st.x, b.root[2] - st.z) / RAD, st.yaw) : st.yaw, far = 2;
       if (style.travel) { const to = m.to ? [m.to[0] * k, m.to[2] * k] : out(st.x, st.z, yaw, 0, D - (m.gap ?? 1.4) * k); far = Math.max(0.8, Math.hypot(to[0] - st.x, to[1] - st.z)); yaw = near(Math.atan2(to[0] - st.x, to[1] - st.z) / RAD - 90, st.yaw); }
       const inv = (w) => qrot(turn(1, -yaw), [w[0] - st.x, w[1], w[2] - st.z]), S = {}; for (const f of ['l', 'r']) { const w = inv([feet[f].at[0], G, feet[f].at[1]]); S[f] = [w[0], G, w[2], ((feet[f].yaw - yaw + 540) % 360 + 360) % 360 - 180]; }
-      let hit = [0, style.part === 'ankle' ? 0.12 : 1.4, 0.8]; const adv = style.want ? clamp(D - style.want, -0.25, 0.9) : 0;
+      let hit = [0, style.part === 'ankle' ? 0.12 : 1.4, 0.8]; const adv = style.want ? clamp(D - style.want, -0.25, 0.9) : style.idle && m.gap != null ? clamp(D - m.gap * k, -0.5, 1.2) : 0;
       if (style.limb && b) { const w = target(m, m.t, m.part || style.part, style.limb === 'foot' ? style.side * -0.5 : 0); if (w) { hit = inv(w.at); const from = style.limb === 'foot' ? [0, 0.79, 0.24 + adv] : [-0.1, 1.25, 0.15 + adv], d = norm(sub(hit, from)); hit = sub(hit, mul(d, style.limb === 'foot' ? 0.05 : B.fist)); } }
       const c = authored(style, { S, hit, adv, far, time: m.time || 1.6, odd: (i) => Math.sin(i * 12.9898 + (o.seed || 0) * 4.1) });
-      const p = { fit: c, t0, t1: t0 + c.seconds, from: 0, until: c.seconds, rate: 1, count: 1, lap: [0, 0, 0], step: [0, 0, 0], turn: turn(1, yaw), shift: [0, 0, 0], x: st.x, z: st.z, ease: style.travel ? 0.22 : mid ? 0.26 : 0.16, own: true, face: yaw + (style.travel ? 90 : 0) };
+      const p = { fit: c, t0, t1: t0 + c.seconds, from: 0, until: c.seconds, rate: 1, count: 1, lap: [0, 0, 0], step: [0, 0, 0], turn: turn(1, yaw), shift: [0, 0, 0], x: st.x, z: st.z, ease: style.travel ? 0.26 : 0.34, whole: t0 + c.seconds, own: true, face: yaw + (style.travel ? 90 : 0) };
       if (style.travel) p.face = yaw; plays.push(p); if (style.limb) strikes.push({ do: m.do, t: m.t, at: add(qrot(p.turn, hit), [st.x, 0, st.z]), limb: style.limb });
       T.x.hold(t0); T.z.hold(t0); const E = played(p, p.t1); for (let d = 0.05; d < c.seconds; d += 0.05) { const v = played(p, t0 + d).P; T.x.key(t0 + d, v[0]); T.z.key(t0 + d, v[2]); } T.x.key(p.t1, E.P[0]); T.z.key(p.t1, E.P[2]);
       go('yaw', t0, [t0 + 0.2, yaw]); st.x = E.P[0]; st.z = E.P[2]; st.yaw = yaw; relax(t0, 0.25);
@@ -333,22 +347,33 @@ function plan(o, end, others = {}) {
       const to = [m.to[0] * k, m.to[2] * k], dx = to[0] - st.x, dz = to[1] - st.z, D = Math.hypot(dx, dz);
       if (D < 0.05) continue;
       if (st.fight) relax(t, 0.5);
-      const v = clamp((m.speed || 1.35) * k, 0.4, 2.4), full = 0.74 * (v / 1.35) ** 0.55, n = Math.max(1, Math.round(D / full)), L = D / n, beat = L / v, yaw = near(Math.atan2(dx, dz) / RAD, st.yaw), ux = dx / D, uz = dz / D;
-      const path = (d, sx, w = 0.052) => ({ at: [st.x + ux * d + uz * sx * w, st.z + uz * d - ux * sx * w], yaw: yaw + sx * 5 });
-      go('yaw', t, [t + Math.max(0.3, Math.abs(yaw - st.yaw) / 160), yaw]);
+      const v = clamp((m.speed || 1.35) * k, 0.4, 2.4), yaw = near(Math.atan2(dx, dz) / RAD, st.yaw), ux = dx / D, uz = dz / D, a = yaw - st.yaw, far = Math.abs(a), x0 = st.x, z0 = st.z, yaw0 = st.yaw;
+      // Turning on the spot first takes small steps round, the foot on that side opening the way. The body is already turning as they lift, and drifts forward with them.
+      const round = D < 0.5 ? 0 : far < 40 ? 0 : far < 105 ? 1 : 2, d0 = round * 0.13, R = D - d0, full = 0.74 * (v / 1.35) ** 0.55, weigh = (n) => [...Array(n).keys()].map((i) => (i ? i === 1 ? 0.86 : i === n - 1 ? 0.88 : 1 : 0.66)), sum = (w) => w.reduce((p, q) => p + q, 0);
+      let n = 1; while (R / sum(weigh(n)) > full * 1.04) n++;
+      const w = weigh(n), L = R / sum(w), beat = L / v;
+      const at = (tt, d) => { T.x.key(tt, x0 + ux * d); T.z.key(tt, z0 + uz * d); }, spot = (d, sx, y, wide) => ({ at: out(x0 + ux * d, z0 + uz * d, y, sx * wide, 0), yaw: y + sx * 5 });
       T.x.hold(t); T.z.hold(t);
-      let last = t + beat * 1.35, off = t + beat * 0.55, f = m.lead === 'right' ? 'r' : 'l';
-      const at = (tt, d) => { T.x.key(tt, st.x + ux * d); T.z.key(tt, st.z + uz * d); };
-      for (let i = 1; i <= n; i++) {
-        // No two steps alike: a few millimetres and hundredths of a second different each time.
-        const odd = Math.sin(i * 12.9898 + (o.seed || 0)) * 0.5;
-        step(f, off, last, path(i * L + (i < n ? odd * 0.02 : 0), f === 'l' ? 1 : -1, 0.052 + odd * 0.01), { walk: 1 });
-        at(last, (i - 0.5) * L);
-        off = last + beat * 0.2; f = f === 'l' ? 'r' : 'l'; if (i < n) last += beat * (1 + odd * 0.03);
+      let f = m.lead ? (m.lead === 'right' ? 'r' : 'l') : round ? (a > 0 ? 'l' : 'r') : 'l', lift = t + 0.34;
+      // The weight goes over the standing foot before the first foot leaves the ground.
+      const over = f === 'l' ? -1 : 1; go('shift', t, [lift - 0.02, over * 0.05], [lift + 0.3, over * 0.012], [lift + 0.55, 0]);
+      const yawKeys = [[lift + 0.05, yaw0 + a * (round ? 0.12 : 0.3)]];
+      for (let i = 1; i <= round; i++) {
+        const land = lift + 0.4, q = round === 1 ? 0.72 : i === 1 ? 0.46 : 0.9, y = yaw0 + a * q;
+        step(f, lift, land, spot(d0 * i / round + 0.02, f === 'l' ? 1 : -1, y, 0.08), { walk: 0.35 });
+        at(land, d0 * (i - 0.4) / round); yawKeys.push([land + 0.02, yaw0 + a * (round === 1 ? 0.62 : i === 1 ? 0.38 : 0.8)]); lift = land + 0.1; f = f === 'l' ? 'r' : 'l';
       }
-      const stop = last + beat * 1.2; at(stop, D); st.x = to[0]; st.z = to[1]; st.yaw = yaw; st.free = stop; st.feet = false;
-      step(f, last + beat * 0.32, stop - beat * 0.05, stance(f, false), { walk: 0.6 });
-      watch(t - 0.05, m.who ? m : {});
+      let gone = d0, was = d0;
+      for (let i = 0; i < n; i++) {
+        // No two steps alike: a few millimetres and hundredths of a second different each time.
+        const odd = Math.sin((i + 1) * 12.9898 + (o.seed || 0)) * 0.5, pace = beat * (i === 0 ? 1.0 : i === 1 ? 1.03 : 1) * (1 + odd * 0.03), land = lift + pace * 0.8;
+        gone += w[i] * L; step(f, lift, land, spot(gone + (i < n - 1 ? odd * 0.02 : 0), f === 'l' ? 1 : -1, yaw, 0.052 + odd * 0.01), { walk: i ? 1 : 0.75 });
+        at(land, (was + gone) / 2); if (!i) yawKeys.push([land, yaw]); was = gone; lift = land + pace * 0.2; f = f === 'l' ? 'r' : 'l';
+      }
+      go('yaw', t + 0.04, ...yawKeys); st.x = to[0]; st.z = to[1]; st.yaw = yaw;
+      const stop = lift + beat * 0.88; at(stop, D); st.free = stop; st.feet = false;
+      step(f, lift + beat * 0.12, stop - beat * 0.05, stance(f, false), { walk: 0.6 });
+      if (far > 40 && !m.who) { watch(t - 0.1, { at: mul(add([x0, 1.6, z0], [ux * 6, 0, uz * 6]), s) }); looks.push({ t: st.free, at: null }); } else watch(t - 0.05, m.who ? m : {}); // the eyes go first
     } else if (m.do === 'step') { // a fighter's step: never crossing the feet, always facing the other one
       const d = m.time || 0.42, b = m.who && body(m.who, t + d); let to = m.to ? [m.to[0] * k, m.to[2] * k] : [st.x, st.z];
       if (b && !m.to) { const v = norm(sub([st.x, 0, st.z], b.root)); to = [b.root[0] + v[0] * (m.gap ?? 1) * k, b.root[2] + v[2] * (m.gap ?? 1) * k]; }
@@ -520,7 +545,7 @@ function plan(o, end, others = {}) {
       step('r', t + 1.4, t + 1.72, stance('r', true)); step('l', t + 1.74, t + 2.02, stance('l', true)); st.feet = true; guard(t + 1.5, 0.55); st.free = t + 2.05;
     }
   }
-  return { T, steps, looks, aims, kicks, notes, plays, strikes, first, scale: s, frames: Math.max(2, Math.ceil(end * RATE) + 2) };
+  return { T, steps, looks, aims, kicks, notes, plays, strikes, lifts, sits, first, scale: s, frames: Math.max(2, Math.ceil(end * RATE) + 2) };
 }
 
 // Where a foot is at time t. Between steps it does not move at all.
@@ -532,12 +557,12 @@ function footAt(list, home, t, spin, heel, flop) {
     const u = (t - s.t0) / (s.t1 - s.t0), g = s.walk ? mix(u, glide(u), 0.8) : glide(u), W = s.walk || 0, up = mix(12, 46, W) * mix(0.5, 1, s.big), toe = mix(3, 19, W) * s.big;
     r.at = [mix(s.from.at[0], s.to.at[0], g), mix(s.from.at[1], s.to.at[1], g)]; r.yaw = mix(s.from.yaw, s.to.yaw, smooth(u));
     r.roll = u < 0.5 ? mix(up, 0, smooth(u / 0.5) * 0.9) : mix(up * 0.1, -toe, smooth((u - 0.5) / 0.4));
-    r.lift = Math.sin(Math.PI * u) ** 1.3 * (s.kickUp || mix(0.035, 0.07, s.quick ? 1 : s.glide ? 0 : W ? 0.1 : s.big)); r.down = 0; r.roll -= 58 * flop;
+    r.lift = Math.sin(Math.PI * u) ** (W ? 0.85 : 1.3) * (s.kickUp || mix(0.035, 0.07, s.quick ? 1 : s.glide ? 0 : W ? 0.1 : s.big)); r.down = 0; r.roll -= 58 * flop; { const left = 1 - smooth(u / 0.45); r.roll += heel * left; r.yaw += spin * left; }
     return r;
   }
   if (s && !s.kick) r.roll = -mix(3, 19, s.walk || 0) * s.big * (1 - smooth((t - s.t1) / 0.11)) * (1 - flop); // heel first, then the sole
   if (next && !flop) { const lead = next.walk ? 0.27 : 0.16, up = mix(12, 46, next.walk || 0) * mix(0.5, 1, next.big), q = sat((t - next.t0 + lead) / lead); r.roll += up * q * q; } // the heel peels up before the foot leaves
-  r.roll += heel - 58 * flop; r.yaw += spin;
+  const on = s ? smooth((t - s.t1) / 0.16) : 1; r.roll += heel * on - 58 * flop; r.yaw += spin * on; // a foot that has only just landed eases into a pushed-up heel
   return r;
 }
 // The ankle, from the ball of the foot on the ground and how far the foot has rolled over it.
@@ -548,8 +573,8 @@ function ankleOf(f) {
 }
 
 // quick: work out the movement only, leaving hair and coat for later.
-function bake(o, end, others, quick) {
-  const pl = plan(o, end, others), { T, steps, looks, aims, first } = pl, N = pl.frames, F = [...Array(N).keys()], seed = o.seed || 0;
+function bake(o, end, others, quick, space) {
+  const pl = plan(o, end, others, space), { T, steps, looks, aims, first } = pl, N = pl.frames, F = [...Array(N).keys()], seed = o.seed || 0;
   const time = F.map((i) => i / RATE), fwdOf = (y) => [Math.sin(y * RAD), 0, Math.cos(y * RAD)];
   const feet = { l: time.map((t) => footAt(steps.l, first.l, t, T.spinl.at(t), T.heell.at(t), T.flop.at(t))), r: time.map((t) => footAt(steps.r, first.r, t, T.spinr.at(t), T.heelr.at(t), T.flop.at(t))) };
   const ank = { l: feet.l.map(ankleOf), r: feet.r.map(ankleOf) };
@@ -559,7 +584,8 @@ function bake(o, end, others, quick) {
     let c = null;
     for (const p of pl.plays) { // each one takes over from the one before it, or from our own movement
       if (t < p.t0 - 0.001 || t > p.t1 + p.ease) continue;
-      const row = played(p, Math.min(t, p.t1)), into = smooth((t - p.t0) / p.ease + 1e-6), away = smooth((p.t1 + p.ease - t) / p.ease);
+      const row = played(p, Math.min(t, p.t1)); if (p.own && t > p.t1 && p.whole > p.t1) { const on = played(p, Math.min(t, p.whole)); on.l.ankle = row.l.ankle; on.r.ankle = row.r.ankle; on.l.foot = row.l.foot; on.r.foot = row.r.foot; Object.assign(row, on); }
+      const into = smooth((t - p.t0) / p.ease + 1e-6), away = smooth((p.t1 + p.ease - t) / p.ease);
       c = c ? { w: mix(c.w, 1, into) * (t > p.t1 ? away : 1), row: between(c.row, row, into) } : { w: Math.min(into, away), row };
     }
     return c;
@@ -577,7 +603,7 @@ function bake(o, end, others, quick) {
   // Pelvis: over the feet, dropping when they are apart, rising over the standing leg.
   const px = [], pz = [], py = [];
   for (const i of F) {
-    const t = time[i], f = fwdOf(yaw[i]), l = [f[2], 0, -f[0]], sway = load[i] * mix(0.055, 0.026, going[i]) + slow[i] * 0.013 * still[i], ford = T.fwd.at(t) + T.slide.at(t) + 0.013 * T.guard.at(t) * Math.sin(t * 8.3 + seed * 3);
+    const t = time[i], f = fwdOf(yaw[i]), l = [f[2], 0, -f[0]], sway = T.shift.at(t) + load[i] * mix(0.055, 0.026, going[i]) + slow[i] * 0.013 * still[i], ford = T.fwd.at(t) + T.slide.at(t) + 0.013 * T.guard.at(t) * Math.sin(t * 8.3 + seed * 3);
     px.push(rootX[i] + l[0] * sway + f[0] * ford); pz.push(rootZ[i] + l[2] * sway + f[2] * ford);
   }
   for (const i of F) {
@@ -666,7 +692,7 @@ function bake(o, end, others, quick) {
     set(i, `thigh-${n}`, hip, bone(norm(sub(k.mid, hip)), k.pole)); set(i, `shin-${n}`, k.mid, bone(norm(sub(k.end, k.mid)), k.pole)); const qs = bone(norm(sub(k.end, k.mid)), k.pole); set(i, `foot-${n}`, k.end, a.kick ? slerp(a.turn, qmul(qs, turn(0, a.flex)), a.kick) : a.turn);
     r[`hip${n}`] = hip; r[`knee${n}`] = k.mid; r[`ank${n}`] = k.end; r[`gap${n}`] = len(sub(k.end, a.at)); r[`foot${n}`] = a.turn; r[`bend${n}`] = k.pole;
   }
-  const out = { frames: N, pose, curl, scale: S, joints, feet, T, aims, kicks: pl.kicks, strikes: pl.strikes, notes: pl.notes };
+  const out = { frames: N, pose, curl, scale: S, joints, feet, T, aims, kicks: pl.kicks, strikes: pl.strikes, notes: pl.notes, steps, plays: pl.plays, lifts: pl.lifts, sits: pl.sits };
   if (quick) return out;
   out.braids = o.braids ? hang(joints, S, o.braids) : null;
   out.coat = o.coat ? cloth(joints, S, o.coatLength || 0.6) : null;
@@ -675,7 +701,8 @@ function bake(o, end, others, quick) {
 
 // Everybody in the film together. A blow aimed at somebody finds where they really are, and they react: they block it or dodge it
 // if they were told to at that moment, and otherwise it lands. Worked out a few times over, because each depends on the other.
-export function bakeAll(people, end) {
+// space: { solids, eye(t) } to keep legs clear of things and in view, and to have the movement checked afterwards.
+export function bakeAll(people, end, space = {}) {
   const cast = people.map((o) => ({ ...o, moves: o.moves.map((m) => ({ ...m })) })), byId = Object.fromEntries(cast.map((o) => [o.id, o]));
   for (const o of cast) for (const m of o.moves.slice()) {
     const style = STYLES[m.do]; if (!(['punch', 'kick'].includes(m.do) || (style && style.limb)) || !m.who || !byId[m.who]) continue;
@@ -689,16 +716,118 @@ export function bakeAll(people, end) {
   // Every exchange depends on the one before it, so keep going until nobody moves any more.
   if (cast.length > 1) for (let i = 0; i < 40; i++) {
     let moved = i ? 0 : 1; const now = { ...last };
-    for (const o of cast) { const b = now[o.id] = bake(o, end, now, true), was = last[o.id]; if (was) for (let f = 0; f < b.frames; f += 6) moved = Math.max(moved, len(sub(b.joints[f].head, was.joints[f].head)), len(sub(b.joints[f].l.end, was.joints[f].l.end)), len(sub(b.joints[f].r.end, was.joints[f].r.end))); }
+    for (const o of cast) { const b = now[o.id] = bake(o, end, now, true, space), was = last[o.id]; if (was) for (let f = 0; f < b.frames; f += 6) moved = Math.max(moved, len(sub(b.joints[f].head, was.joints[f].head)), len(sub(b.joints[f].l.end, was.joints[f].l.end)), len(sub(b.joints[f].r.end, was.joints[f].r.end))); }
     last = now; if (moved < 0.002) break;
   }
   return cast.map((o) => {
-    const b = bake(o, end, last, false);
+    const b = bake(o, end, last, false, space);
+    if (space.check !== false) b.check = review(b, space);
     for (const m of o.moves) if (m.who && (!byId[m.who] || m.who === o.id)) b.notes.push(`${m.do} at ${m.t} s: there is nobody else called "${m.who}".`);
     return b;
   });
 }
-export const bakeOne = (o, end) => bakeAll([o], end)[0];
+export const bakeOne = (o, end, space) => bakeAll([o], end, space)[0];
+
+// The automatic movement check, told which moments are meant to be low or straight-legged.
+function review(b, space) {
+  const n = JOINTS.length * 7, during = (list, t) => list.some((q) => t > q.t0 - 0.15 && t < q.t1 + 0.45);
+  const crouch = b.T.crouch, busyAt = (t) => crouch.at(t) > 0.03 || b.T.floor.at(t) > 0.01 || b.T.guard.at(t) > 0.05 || during(b.kicks, t) || b.plays.some((p) => !p.gentle && t > p.t0 - 0.05 && t < Math.min(p.t1, 1e6) + p.ease + 0.3);
+  return checkMovement({ frames: b.frames, rate: RATE, size: b.scale, solids: space.solids || [], eye: space.eye, busy: busyAt, seated: (t) => during(b.sits, t),
+    lifting: (t, f) => b.lifts.some((q) => q.f === f && t > q.t0 && t < q.t1),
+    joint: (i, name) => { const a = i * n + J[name] * 7, p = b.pose; return { p: [p[a], p[a + 1], p[a + 2]], q: [p[a + 3], p[a + 4], p[a + 5], p[a + 6]] }; } });
+}
+
+// ---------- Legs over things ----------
+// sit, off and over. Each is tried a few ways (how high the foot goes, where the knee points) and the best one is kept:
+// nothing touching first, then a bend the camera can see, then the lowest lift.
+const tried = new Map();
+function overs({ o, k, s, st, T, plays, steps, feet, notes, lifts, sits, space, step, go, relax, cut, near, out, watch }) {
+  const solids = space.solids || [];
+  const bounds = (id) => { const list = solids.filter((x) => x.top === id || x.id === id); if (!list.length) return null; const f = list[0], c = list.flatMap((x) => x.corners(0)); return { list, c }; };
+  return (m, t) => {
+    const name = m.on || m.what || (st.seat && st.seat.id), it = name && bounds(name);
+    if (m.do === 'sit') {
+      const base = name && space.placeOf ? space.placeOf(name) : null, yaw0 = base ? base.yaw : m.face ?? st.yaw, at = (v) => { const w = base ? out(base.p[0], base.p[2], yaw0, v[0], v[2]) : [v[0], v[2]]; return [w[0] * (base ? 1 : k), v[1] + (base ? base.p[1] : 0), w[1] * (base ? 1 : k)]; };
+      const seat = at(m.seat), hold = m.grips && m.grips.map(at), scale = base ? k : 1, P = [seat[0] * scale, seat[1] * k + 0.1, seat[2] * scale], inv = (w) => qrot(turn(1, -yaw0), [w[0] * scale - P[0], w[1] * k, w[2] * scale - P[2]]);
+      const grips = hold && hold.map(inv), half = it ? Math.max(0.1, wide(it.list, P, yaw0, s)) : 0.15;
+      cut(t); T.x.hold(t); T.z.hold(t); T.x.key(t + 0.01, P[0]); T.z.key(t + 0.01, P[2]); T.yaw.key(t, yaw0); st.x = P[0]; st.z = P[2]; st.yaw = yaw0;
+      const S = {}; for (const [f, sx] of [['l', 1], ['r', -1]]) { S[f] = [sx * (half + 0.13), G, 0.03]; const w = out(P[0], P[2], yaw0, S[f][0], S[f][2]); feet[f] = { at: w, yaw: yaw0 + sx * 10 }; steps[f].length = 0; steps[f].push({ t0: t - 2, t1: t - 1.9, from: feet[f], to: feet[f], big: 0 }); }
+      const c = authored(seated({ seat: P[1], grips }), { S: { l: [...S.l, 10], r: [...S.r, -10] }, time: 5.6 });
+      const early = t <= 0.05 ? 1 : 0; plays.push({ fit: c, t0: t - early, t1: Infinity, from: 0, until: c.seconds, rate: 1, count: 999, lap: [0, 0, 0], step: [0, 0, 0], turn: turn(1, yaw0), shift: [0, 0, 0], x: P[0], z: P[2], ease: 0.34, gentle: true });
+      st.seat = { id: name, P, yaw: yaw0, grips, half, S }; sits.push({ t0: t - 1, t1: Infinity }); return null;
+    }
+    const style = m.do, local = (yaw, x, z) => ({ yaw, x, z });
+    let make, frame, swings;
+    if (style === 'off') {
+      if (!st.seat) { notes.push(`off at ${m.t} s: they aren't sitting on anything.`); return null; }
+      const q = st.seat; frame = local(q.yaw, q.P[0], q.P[2]); const top = heightOver(solids, frame, s, t * 1);
+      make = (more) => off({ seat: q.P[1], grips: q.grips, side: m.side === 'right' ? 'right' : 'left', half: q.half, top, ...more }); swings = [[m.side === 'right' ? 'l' : 'r', 0.8, 2.2]];
+      const last = plays[plays.length - 1]; last.t1 = t; sits[sits.length - 1].t1 = t + 0.75; st.seat = null;
+    } else {
+      if (!it) { notes.push(`over at ${m.t} s: there is nothing called "${name || ''}" to step over.`); return null; }
+      const pts = it.c.map((v) => mul(v, k)), to = m.to ? [m.to[0] * k, m.to[2] * k] : null, mid = [0, 2].map((c) => (Math.min(...pts.map((v) => v[c])) + Math.max(...pts.map((v) => v[c]))) / 2);
+      // Straight across it: square to the longest side, from wherever they stand.
+      const f = it.list[0].place(t), ax = qrot(f.q, [1, 0, 0]), az = qrot(f.q, [0, 0, 1]), size = (d) => { const v = pts.map((p) => dot(p, d)); return Math.max(...v) - Math.min(...v); }, dir = size(ax) < size(az) ? ax : az, flat = norm([dir[0], 0, dir[2]]), aim = to || mid, way = (aim[0] - st.x) * flat[0] + (aim[1] - st.z) * flat[2] < 0 ? mul(flat, -1) : flat, yaw = near(Math.atan2(way[0], way[2]) / RAD, st.yaw);
+      const ds = pts.map((p) => (p[0] - st.x) * way[0] + (p[2] - st.z) * way[2]), z0 = Math.min(...ds), z1 = Math.max(...ds), h = Math.max(...pts.map((p) => p[1]));
+      if (h > 0.68) { notes.push(`over at ${m.t} s: ${name} is ${(h * s).toFixed(2)} m high, too tall to step over. Up to about ${(0.68 * s).toFixed(2)} m works.`); return null; }
+      if (z1 - z0 > 0.45) { notes.push(`over at ${m.t} s: ${name} is ${((z1 - z0) * s).toFixed(2)} m deep, too wide to step across.`); return null; }
+      if ((z0 > 0.62 || z0 < 0.2 || Math.abs(yaw - st.yaw) > 8) && !m.close) { m.close = true; const g = z0 - 0.42; return { do: 'walk', t, to: [(st.x + way[0] * g) * s, 0, (st.z + way[2] * g) * s] }; } // walk up to it first
+      frame = local(yaw, st.x, st.z); make = (more) => over({ lead: m.lead === 'left' ? 'left' : 'right', z0, z1, h, ...more }); const a = m.lead === 'left' ? 'l' : 'r'; swings = [[a, 0.52, 1.2], [a === 'l' ? 'r' : 'l', 1.32, 2.2]];
+    }
+    const inv = (w) => qrot(turn(1, -frame.yaw), [w[0] - frame.x, w[1], w[2] - frame.z]), S = {}; for (const f of ['l', 'r']) { const w = inv([feet[f].at[0], G, feet[f].at[1]]); S[f] = [w[0], G, w[2], ((feet[f].yaw - frame.yaw + 540) % 360 + 360) % 360 - 180]; }
+    const key = JSON.stringify([o.id, style, t, frame, S, m]); let c = tried.get(key);
+    if (!c || c.space !== space) { c = best(make, S, frame, swings, solids, space.eye, t, s); c.space = space; if (tried.size > 60) tried.clear(); tried.set(key, c); }
+    const p = { fit: c.fit, t0: t, t1: t + c.fit.seconds, from: 0, until: c.fit.seconds, rate: 1, count: 1, lap: [0, 0, 0], step: [0, 0, 0], turn: turn(1, frame.yaw), shift: [0, 0, 0], x: frame.x, z: frame.z, ease: style === 'off' ? 0.3 : 0.34, own: true, whole: t + c.fit.seconds, face: frame.yaw, gentle: true };
+    cut(t); plays.push(p); for (const [f, a, b] of swings) lifts.push({ f, t0: t + a, t1: t + b });
+    T.x.hold(t); T.z.hold(t); const E = played(p, p.t1), F = qrot(E.qp, [0, 0, 1]); for (let d = 0.1; d < c.fit.seconds; d += 0.1) { const v = played(p, t + d).P; T.x.key(t + d, v[0]); T.z.key(t + d, v[2]); } T.x.key(p.t1, E.P[0]); T.z.key(p.t1, E.P[2]);
+    const yaw = near(Math.atan2(F[0], F[2]) / RAD, st.yaw); p.face = yaw; go('yaw', t, [p.t1, yaw]); st.x = E.P[0]; st.z = E.P[2]; st.yaw = yaw; relax(t, 0.25);
+    for (const f of ['l', 'r']) { steps[f] = steps[f].filter((q) => q.t0 < t - 0.001); step(f, t, p.t1, { at: [E[f].ankle[0], E[f].ankle[2]], yaw: frame.yaw + c.fit.ends[f][3] }); }
+    st.feet = false; st.free = p.t1; return null;
+  };
+}
+// How far the thing under them reaches to each side, where their legs hang.
+function wide(list, P, yaw, s) { let w = 0; for (const z of [-0.12, 0, 0.12, 0.25]) for (const y of [0.25, 0.4, 0.55, 0.68]) for (const sx of [1, -1]) for (let x = 0.4; x > w; x -= 0.02) { const v = add(P, qrot(turn(1, yaw), [sx * x, 0, z])); v[1] = y; if (list.some((q) => q.d(mul(v, s), 0) < 0)) { w = x; break; } } return Math.min(0.26, w); }
+function heightOver(solids, fr, s, t) { return (x, z) => { let h = 0; for (const dz of [-0.06, 0.03, 0.13]) for (const dx of [-0.04, 0.04]) { const v = add([fr.x, 0, fr.z], qrot(turn(1, fr.yaw), [x + dx, 0, z + dz])); for (let y = 1.5; y > h; y -= 0.02) { v[1] = y; if (solids.some((q) => q.d(mul(v, s), t) < 0)) { h = y; break; } } } return h; }; }
+function best(make, S, fr, swings, solids, eye, t0, s) {
+  let win = null; const yaw = turn(1, fr.yaw), put = (v) => mul(add([fr.x, 0, fr.z], qrot(yaw, v)), s), close = solids.filter((q) => Math.max(...q.corners(t0).map((v) => v[1])) > 0.03 && q.d(put([0, 0.6, 0]), t0) < 2);
+  const hipOf = (row, f) => add(row.P, qrot(row.qp, [(f === 'l' ? 1 : -1) * B.hipW, B.hipY, 0]));
+  const deep = (hip, knee, ankle, foot, t, slack) => { let m = 0; const by = close.filter((q) => q.d(knee, t0 + t) < 0.62 * s); for (const [what, p, r] of legPoints(hip, knee, ankle, foot, s)) for (const q of by) m = Math.max(m, r - q.d(p, t0 + t) - (what === 'thigh' ? slack : 0) * s); return m; };
+  const STEP = 3, TURNS = 30, ways = [...Array(TURNS).keys()].map((a) => a * 2 * Math.PI / TURNS);
+  // For a lifting leg: which way the knee points, moment by moment. Clear of everything, bent as the camera sees it, comfortable for a hip, and never whipping round.
+  const swivel = (rows, f, a, b) => {
+    const sx = f === 'l' ? 1 : -1, i0 = Math.round((a - 0.1) * RATE), i1 = Math.min(rows.length - 1, Math.round((b + 0.1) * RATE)), at = [];
+    for (let i = i0; i <= i1; i += STEP) {
+      const row = rows[i], hip = hipOf(row, f), A = row[f].ankle, d = norm(sub(A, hip)), side = qrot(row.qp, [sx, 0, 0]), e1 = norm(sub(side, mul(d, dot(side, d)))), e2 = cross(d, e1), way = (w) => add(mul(e1, Math.cos(w)), mul(e2, Math.sin(w))), own = Math.atan2(dot(row[f].knee, e2), dot(row[f].knee, e1)), t = i / RATE, e = eye && eye(t0 + t), up = A[1] > 0.3, edge = i === i0 || i + STEP > i1;
+      const cost = ways.map((w) => {
+        const off = Math.abs(Math.atan2(Math.sin(w - own), Math.cos(w - own))); if (edge) return off * off * 40;
+        const v = way(w), g = reach(hip, A, B.thigh, B.shin, v), k = qrot(qinv(row.qp), norm(sub(g.mid, hip))), shin = bone(norm(sub(g.end, g.mid)), g.pole), foot = slerp(row[f].foot, qmul(shin, turn(0, 22)), smooth((A[1] - 0.2) / 0.25)), pts = [hip, g.mid, g.end].map(put);
+        const droop = up ? Math.max(0, 0.12 - (g.mid[1] - hip[1]) / B.thigh) * smooth((A[1] - 0.55) / 0.25) : 0, inward = Math.max(0, -sx * k[0] - 0.12), back = Math.max(0, -k[2] - 0.1), touch = deep(...pts, qmul(yaw, foot), t, 0.02), seen = up && e ? Math.max(0, kneeAngle(...pts, e) - 125) / 55 : 0;
+        return off * off * 0.12 + inward * inward * 60 + back * back * 25 + (touch > 0 ? 2 + touch * 120 : 0) + seen * 1.6 + droop * 2.4;
+      });
+      at.push({ i, way, cost });
+    }
+    const far = (x, y) => { const d = Math.abs(x - y); return Math.min(d, TURNS - d); }; let sum = at[0].cost.slice(); const from = [];
+    for (let j = 1; j < at.length; j++) { const next = [], prev = []; for (let w = 0; w < TURNS; w++) { let m = 1e9, k = 0; for (let v = 0; v < TURNS; v++) { const d = far(v, w); if (d > 5) continue; const c = sum[v] + d * d * 0.22; if (c < m) { m = c; k = v; } } next.push(m + at[j].cost[w]); prev.push(k); } sum = next; from.push(prev); }
+    let w = sum.indexOf(Math.min(...sum)); const path = [w]; for (let j = from.length - 1; j >= 0; j--) path.unshift(w = from[j][w]);
+    const turnOf = [ways[path[0]]]; for (let j = 1; j < path.length; j++) { const d = ((path[j] - path[j - 1] + TURNS * 1.5) % TURNS) - TURNS / 2; turnOf.push(turnOf[j - 1] + d * 2 * Math.PI / TURNS); }
+    const line = soften([...Array(i1 - i0 + 1).keys()].map((n) => { const q = Math.min(at.length - 1, n / STEP), j = Math.floor(q); return mix(turnOf[j], turnOf[Math.min(at.length - 1, j + 1)], q - j); }), 0.045);
+    line.forEach((w, n) => { const row = rows[i0 + n], hip = hipOf(row, f), d = norm(sub(row[f].ankle, hip)), side = qrot(row.qp, [sx, 0, 0]), e1 = norm(sub(side, mul(d, dot(side, d)))), v = add(mul(e1, Math.cos(w)), mul(cross(d, e1), Math.sin(w))), q = smooth(Math.min(n, line.length - 1 - n) / 6), knee = norm(mix3(row[f].knee, v, q)), g = reach(hip, row[f].ankle, B.thigh, B.shin, knee), air = smooth((row[f].ankle[1] - 0.2) / 0.25);
+      const foot = air > 0 ? slerp(euler(row[f].flat[0], row[f].flat[1], 0), qmul(bone(norm(sub(g.end, g.mid)), g.pole), turn(0, 22)), air) : row[f].foot; rows[i0 + n] = { ...row, [f]: { ...row[f], knee, foot: slerp(row[f].foot, foot, q) } }; });
+  };
+  search: for (const wide of [0, 0.05, 0.1]) for (const lift of [0, 0.03, 0.07, 0.12]) {
+    const fit = authored(make({ lift, wide }), { S, time: 1 }); let touch = 0, look = 0, where = '', stiff = 0;
+    for (const [f, a, b] of swings) swivel(fit.rows, f, a, b);
+    for (const f of ['l', 'r']) for (let t = 0.3; t < fit.seconds; t += 1 / 30) {
+      const row = fit.rows[Math.min(fit.n - 1, Math.round(t * RATE))], g = reach(hipOf(row, f), row[f].ankle, B.thigh, B.shin, row[f].knee), pts = [hipOf(row, f), g.mid, g.end].map(put), d = deep(...pts, qmul(yaw, row[f].foot), t, t < 1 ? 0.07 : 0.03); // they are still partly sitting at first
+      if (d > touch) { touch = d; where = `${f} ${t.toFixed(2)}`; }
+      if (row[f].ankle[1] > 0.32 && swings.some(([w, a, b]) => w === f && t >= a && t <= b)) { stiff = Math.max(stiff, kneeAngle(...pts)); const e = eye && eye(t0 + t); if (e && kneeAngle(...pts, e) > 148) look++; }
+    }
+    const score = Math.max(0, touch - 0.008) * 60 + Math.max(0, look - 2) * 0.3 + Math.max(0, stiff - 135) / 10 + lift * 9 + wide * 3;
+    if (!win || score < win.score) win = { score, fit, lift, wide, touch, look, stiff, where };
+    if (win.score < 0.05 + lift * 9 + wide * 3) break search;
+  }
+  return win;
+}
 
 // ---------- Things that hang ----------
 // Points joined by threads that fall, get dragged about and bump into the body.

@@ -1,0 +1,41 @@
+# Movement test: gets off a bike, turns and walks away.
+film: Bike test
+movement: natural
+fps: 24
+aspect: 1.78
+lighting: day
+objects:
+  - {id: ground, shape: box, position: [0, -0.1, 0], size: [40, 0.2, 40], color: '#8f959b'}
+  - {id: back-wall, shape: box, position: [0, 2, -4.6], size: [40, 4, 0.2], color: '#6d747c', texture: concrete}
+  - id: bike
+    shape: group
+    position: [0, 0, 0]
+    rotation: [0, 90, 0]
+    children:
+      - {id: back-tyre, shape: lathe, position: [0, 0.33, -0.72], rotation: [0, 0, 90], profile: [[0.22, -0.06], [0.29, -0.075], [0.33, 0], [0.29, 0.075], [0.22, 0.06]], color: '#17171a'}
+      - {id: front-tyre, shape: lathe, position: [0, 0.33, 0.78], rotation: [0, 0, 90], profile: [[0.22, -0.05], [0.29, -0.065], [0.33, 0], [0.29, 0.065], [0.22, 0.05]], color: '#17171a'}
+      - {id: back-hub, shape: cylinder, position: [0, 0.33, -0.72], rotation: [0, 0, 90], radius: 0.225, height: 0.06, color: '#8b9097', finish: metal}
+      - {id: front-hub, shape: cylinder, position: [0, 0.33, 0.78], rotation: [0, 0, 90], radius: 0.225, height: 0.05, color: '#8b9097', finish: metal}
+      - {id: engine, shape: box, position: [0, 0.42, 0.08], size: [0.24, 0.32, 0.46], round: 0.05, color: '#33363b', finish: metal}
+      - {id: tank, shape: capsule, position: [0, 0.8, 0.2], rotation: [82, 0, 0], radius: 0.12, height: 0.5, color: '#1f8f86', finish: glossy}
+      - {id: saddle, shape: box, position: [0, 0.74, -0.27], size: [0.22, 0.08, 0.5], round: 0.035, color: '#141416', finish: satin}
+      - {id: tail, shape: box, position: [0, 0.79, -0.68], rotation: [8, 0, 0], size: [0.17, 0.09, 0.36], round: 0.04, color: '#1f8f86', finish: glossy}
+      - {id: swing-arm, shape: tube, position: [0, 0, 0], path: [[0.09, 0.34, -0.12], [0.09, 0.33, -0.72]], radius: 0.025, color: '#55595f', finish: metal}
+      - {id: fork-l, shape: tube, position: [0, 0, 0], path: [[0.09, 0.33, 0.78], [0.09, 0.95, 0.5]], radius: 0.022, color: '#a4a9b0', finish: metal}
+      - {id: fork-r, shape: tube, position: [0, 0, 0], path: [[-0.09, 0.33, 0.78], [-0.09, 0.95, 0.5]], radius: 0.022, color: '#a4a9b0', finish: metal}
+      - {id: bars, shape: tube, position: [0, 0, 0], path: [[-0.36, 0.99, 0.3], [-0.2, 1.01, 0.42], [0, 0.98, 0.47], [0.2, 1.01, 0.42], [0.36, 0.99, 0.3]], radius: 0.016, color: '#2a2c30', finish: metal}
+      - {id: lamp, shape: sphere, position: [0, 0.86, 0.64], radius: 0.085, color: '#e8ecef', finish: glossy}
+      - {id: stand, shape: tube, position: [0, 0, 0], path: [[0.08, 0.28, 0.0], [0.22, 0.02, -0.03]], radius: 0.012, color: '#55595f', finish: metal}
+  - id: rider
+    shape: person
+    position: [0, 0, 0]
+    rotation: [0, 90, 0]
+    top: '#c96a2b'
+    legs: '#2b2f38'
+    boots: '#e6e2da'
+    moves:
+      - {t: 0, do: sit, on: bike, seat: [0, 0.78, -0.24], grips: [[0.32, 1.03, 0.3], [-0.32, 1.03, 0.3]]}
+      - {t: 0.7, do: off, side: left}
+      - {t: 3.3, do: walk, to: [-4.2, 0, -1.6]}
+shots:
+  - {name: gets off and walks away, length: 8, camera: [-0.9, 1.35, 6.2], target: [-1.2, 0.85, 0], lens: 32}

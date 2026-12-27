@@ -1,5 +1,6 @@
 # Two people who aim at each other's real position and react when something lands.
 film: Fight test
+movement: classic # made before the newer movement; keeps this film looking the same
 fps: 24
 aspect: 1.778
 lighting: day

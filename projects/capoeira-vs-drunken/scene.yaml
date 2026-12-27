@@ -1,5 +1,6 @@
 # Orange fights capoeira, blue fights drunken style. All of it is Shotline's own movement.
 film: Capoeira vs Drunken
+movement: classic # made before the newer movement; keeps this film looking the same
 fps: 24
 aspect: 1.778
 lighting: day

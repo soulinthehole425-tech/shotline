@@ -48,6 +48,9 @@ back into `scene.yaml`, keeping your comments.
   box edges, reflections of the sky, soft shadows that follow the camera's subject, contact shadows (ambient
   occlusion), glow that blooms, and lens focus with background blur. Playback draws quickly; a paused frame,
   exports, thumbnails and storyboards get every effect.
+- People who move by themselves (`shape: person`): say what they do and when, and Shotline works out the weight, feet
+  and knees. Walking, sitting on a bike and getting off, stepping over walls, fighting, capoeira, and movements you
+  download from Mixamo. A movement check gives the time of anything that looks wrong.
 - Sculpted shapes for curved and living things: `lathe` (an outline spun round), `tube` (a smooth line with a
   thickness that can taper) and `mesh` (hand-placed triangles), plus `facets: true` for a low-poly look and
   `scale` to stretch any shape. The Lantern Koi project is an example.

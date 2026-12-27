@@ -50,6 +50,10 @@ function parseScene(text) {
     objects: [],
     shots: []
   };
+  // How a built-in person moves: natural, unless the film asks for the way it was before (classic).
+  scene.movement = 'natural';
+  if (raw.movement != null) { if (['natural', 'classic'].includes(raw.movement)) scene.movement = raw.movement; else warnings.push('movement must be natural or classic.'); }
+  if (raw.hide_loose != null) { if (typeof raw.hide_loose === 'boolean') scene.hideLoose = raw.hide_loose; else warnings.push('hide_loose must be true or false.'); } // no loose hair or cloth, for guide videos
   if (raw.lighting && !LIGHTING.includes(raw.lighting)) warnings.push(`Unknown lighting "${raw.lighting}". Use one of: ${LIGHTING.join(', ')}.`);
   if (scene.fps < 1 || scene.fps > 120) { warnings.push('fps should be between 1 and 120. Using 24.'); scene.fps = 24; }
   if (scene.aspect < 0.5 || scene.aspect > 4) { warnings.push('aspect should be between 0.5 and 4. Using 2.39.'); scene.aspect = 2.39; }
@@ -104,6 +108,7 @@ function parseScene(text) {
       else if (out.faces.length < o.faces.length) warnings.push(`${where} (${id}): some faces were skipped. Each lists 3 or 4 point numbers, counting from 0.`);
       if (o.facets == null) out.facets = true;
     }
+    if (o.loose_part === true) out.loosePart = true; // hair or cloth that swings: left out when the film says hide_loose
     if (shape !== 'model' && o.scale != null) out.scale = isVec3(o.scale) ? o.scale : Math.max(0.0001, num(o.scale, 1));
     if (shape === 'model') {
       // A 3D model file (.glb or .gltf) inside the project folder, e.g. models/knight.glb.
@@ -121,9 +126,14 @@ function parseScene(text) {
       out.height = Math.min(4, Math.max(0.5, num(o.height, 1.8))); out.seed = num(o.seed, 0);
       out.colors = {};
       for (const k of ['skin', 'hair', 'top', 'legs', 'boots', 'coat', 'plain']) if (typeof o[k] === 'string') out.colors[k] = o[k];
+      if (o.body === 'real') { // one connected human body instead of our separate shapes
+        out.body = 'real';
+        if (Array.isArray(o.build)) out.build = o.build.slice(0, 45).map((v) => Math.min(4, Math.max(-4, num(v, 0))));
+        if (o.face && typeof o.face === 'object') out.face = Object.fromEntries(Object.entries(o.face).map(([k, v]) => [k, Math.min(1.5, Math.max(-1, num(v, 0)))]));
+      } else if (o.body != null) warnings.push(`${where} (${id}): body can only be real.`);
       out.coatLength = Math.min(0.85, Math.max(0.15, num(o.coat_length, 0.6)));
       if (o.braids) out.braids = { count: Math.round(Math.min(24, Math.max(1, num(o.braids, 9)))), length: Math.min(0.9, Math.max(0.08, num(o.braid_length, 0.34))) };
-      const needs = { walk: ['to'], turn: [], step: [], punch: ['at'], kick: ['at'], block: [], dodge: [], hit: ['from'], fall: [], rise: [], look: [], guard: [], relax: [], play: [], ginga: [], cartwheel: [], heelspin: [], sweep: [], esquiva: [], sway: [], reel: [], cupfist: [], lurch: [] };
+      const needs = { walk: ['to'], turn: [], step: [], punch: ['at'], kick: ['at'], block: [], dodge: [], hit: ['from'], fall: [], rise: [], look: [], guard: [], relax: [], play: [], ginga: [], cartwheel: [], heelspin: [], sweep: [], esquiva: [], armada: [], negativa: [], sit: ['seat'], off: [], over: [], sway: [], reel: [], cupfist: [], lurch: [] };
       if (o.loose === true) out.loose = true; // never puts up a guard after a hit
       out.moves = (Array.isArray(o.moves) ? o.moves : []).filter((m, i) => {
         const what = `${where} (${id}): move ${i + 1}`;
@@ -140,6 +150,10 @@ function parseScene(text) {
           if (odd) { warnings.push(`${what} (play): ${odd} must be a number.`); return false; }
           m.file = f;
         }
+        if (['sit', 'off', 'over', 'armada', 'negativa'].includes(m.do) && scene.movement === 'classic') { warnings.push(`${what} (${m.do}) doesn't work with movement: classic. Take that line out of the top of the film.`); return false; }
+        if (m.do === 'sit' && m.grips != null && !(Array.isArray(m.grips) && m.grips.length === 2 && m.grips.every(isVec3))) { warnings.push(`${what} (sit): grips must be two spots, left hand then right: [[x, y, z], [x, y, z]].`); return false; }
+        if (m.do === 'over' && typeof m.what !== 'string') { warnings.push(`${what} (over) needs what, the id of the thing to step over.`); return false; }
+        if (m.do === 'off' && m.side != null && !['left', 'right'].includes(m.side)) { warnings.push(`${what} (off): side must be left or right.`); return false; }
         if (m.do === 'turn' && !m.who && typeof m.face !== 'number') { warnings.push(`${what} (turn) needs face, the way to end up facing in degrees.`); return false; }
         return true;
       });

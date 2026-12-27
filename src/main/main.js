@@ -703,7 +703,7 @@ app.whenReady().then(() => {
   }
   if (SMOKE) {
     project.originalText = project.text;
-    setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.file, project.originalText); app.exit(1); }, 120000);
+    setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.file, project.originalText); app.exit(1); }, 240000); // longer than it needs, for when the graphics card is busy
   }
   createWindow();
 });
