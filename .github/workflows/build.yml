@@ -55,6 +55,28 @@ jobs:
       - run: npx electron-builder ${{ matrix.target }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Check the update button's way of installing over an older copy
+        if: matrix.name == 'windows'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          Invoke-WebRequest https://github.com/soulinthehole425-tech/shotline/releases/download/v0.1.8/Shotline-Setup-0.1.8.exe -OutFile old.exe
+          Start-Process .\old.exe -ArgumentList '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\shotline\Shotline.exe"
+          $was = (Get-Content (Join-Path (Split-Path $exe) 'resources\app\package.json') -Raw | ConvertFrom-Json).version
+          Start-Process $exe
+          Start-Sleep 8
+          $new = (Get-Item dist\Shotline-Setup-*.exe)[0].FullName
+          Start-Process $new -ArgumentList '--updated','/S','--force-run'
+          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep 2
+            $now = try { (Get-Content (Join-Path (Split-Path $exe) 'resources\app\package.json') -Raw -ErrorAction Stop | ConvertFrom-Json).version } catch { '' }
+            if ($now -eq $want -and (Get-Process Shotline -ErrorAction SilentlyContinue)) { break }
+          }
+          "was $was, now $now, wanted $want, running: $([bool](Get-Process Shotline -ErrorAction SilentlyContinue))"
+          if ($was -ne '0.1.8' -or $now -ne $want -or -not (Get-Process Shotline -ErrorAction SilentlyContinue)) { exit 1 }
+          Get-Process Shotline | Stop-Process -Force
       - uses: actions/upload-artifact@v4
         with:
           name: shotline-${{ matrix.name }}

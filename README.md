@@ -40,6 +40,8 @@ back into `scene.yaml`, keeping your comments.
   (on by default; switch it off in the Export panel).
 - A storyboard sheet (Export → Make storyboard): one A4 landscape page with a picture of every shot plus
   its timing, lens, move, lighting and weather, saved as PDF and PNG.
+- Updates: installed copies ask GitHub once, when they open, whether a newer version is out. The button at the top
+  downloads the installer, checks its SHA-256 fingerprint and starts it. Nothing downloads until you click.
 - One shared `Renders` folder (next to the app, e.g. `A:\Shotline\Renders`) for every film's videos and
   storyboards, named after the film (`the-climb_v3.mp4`). The Renders tab lists all of them, newest first.
 - A Renders tab that plays each new video and shows each storyboard as soon as it's saved.

@@ -1,10 +1,8 @@
 ## New in {{VERSION}}
 
-- **People who move by themselves.** Say what somebody does and when, and Shotline works out the weight, feet, knees and timing: walk, turn, look, sit on a bike and get off it, step over a wall or fence, punch, kick, block, dodge, fall and get up, plus capoeira moves.
-- **Movement check.** Shotline tells you when and where something looks wrong: hips dropping, a leg that looks straight while it lifts, a sliding foot, or a leg going through an object.
-- **Recorded movements.** Shotline can read movement files you download from Mixamo yourself.
-- **Cleaner guide videos.** One line in the film (`hide_loose: true`) leaves out braids and coat tails, which video AIs copy stiff.
-- The guide your AI helper reads now explains all of this.
+- **Updates inside the app.** Shotline tells you when a new version is out and downloads it for you. Click the version number at the top to look for one yourself.
+- **Checked before it runs.** Every download is compared with the fingerprint GitHub lists for it, and a damaged one is thrown away.
+- On Windows, Shotline closes, updates and opens again by itself. On Mac and Linux it downloads the file and opens it for you to finish.
 
 ## Which download is mine?
 

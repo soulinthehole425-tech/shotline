@@ -178,6 +178,7 @@ svg { flex: none; }
 .pop-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; }
 .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .bar > div { height: 100%; background: var(--primary); width: 0; }
+.upd-news { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; display: grid; gap: 6px; }
 .export-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
 .export-row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .input { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--sunken); width: 100%; }

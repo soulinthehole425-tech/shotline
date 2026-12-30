@@ -35,7 +35,7 @@ const state = {
   scene: null, errors: [], warnings: [], history: [], exports: [], file: '', dir: '',
   sel: 0, t: 0, playing: false, tab: 'changes', guides: true,
   settings: { theme: 'auto', location: null }, themeOverride: null, mode: 'light', autoNote: '',
-  changedAt: null, flashUntil: 0, freshId: null, pop: null, thumbs: [], projects: [],
+  changedAt: null, flashUntil: 0, freshId: null, pop: null, upd: { step: 'idle', news: [], size: 0, progress: 0 }, thumbs: [], projects: [],
   playing_render: null, viewing: null, video: null, // video: the open render's own scenes { name, shots, total, thumbs, sel, about }
   newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
@@ -237,6 +237,30 @@ function viewed() {
   const x = state.exports.find((e) => e.name === state.viewing);
   return { name: state.viewing, kind: x && x.kind === 'storyboard' ? 'Storyboard' : 'Video', at: x && x.mtime };
 }
+const updNew = () => ['found', 'downloading', 'ready', 'installing'].includes(state.upd.step);
+function updateBox() {
+  const u = state.upd, err = u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : '', page = '<button class="credit" data-a="releases">See it on GitHub</button>';
+  const own = u.source ? '<span class="muted" style="line-height:1.5">This copy runs straight from Shotline\'s own folder, so it is updated there and not by an installer.</span>' : '';
+  const news = updNew() && u.news.length ? `<b style="font-size:12.5px">What's new</b><ul class="upd-news">${u.news.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '';
+  const how = u.platform === 'win32' ? 'Shotline closes, updates and opens again. Your films and videos stay as they are.'
+    : u.platform === 'darwin' ? 'Shotline closes and the new one opens in a window. Drag it onto Applications and choose Replace. Your films stay as they are.'
+      : 'Shotline closes and shows you the new file. Open that one from now on. Your films stay as they are.';
+  if (u.step === 'looking') return '<span class="muted" role="status">Looking on GitHub…</span>';
+  if (u.step === 'downloading') return `<span role="status">Downloading Shotline ${esc(u.version)}</span><div class="bar"><div id="updBar" style="width:${Math.round(u.progress * 100)}%"></div></div>
+    <span class="muted mono" id="updText">${updText()}</span><button class="btn" data-a="upd-cancel" style="justify-content:center">Cancel</button>`;
+  if (u.step === 'ready' || u.step === 'installing') return `<span role="status">Shotline ${esc(u.version)} is downloaded and checked.</span>${err}<span class="muted" style="line-height:1.5">${how}</span>
+    <button class="btn primary" data-a="upd-install" style="justify-content:center" ${u.step === 'installing' ? 'disabled' : ''}>${u.step === 'installing' ? 'Starting…' : u.platform === 'win32' ? 'Update and reopen' : 'Close and update'}</button>`;
+  if (u.step === 'found') return `<span role="status">Shotline ${esc(u.version)} is out. You have ${esc(state.version)}.</span>${err}${news}${own}
+    ${own ? '' : u.size ? `<button class="btn primary" data-a="upd-get" style="justify-content:center">Download update · ${Math.round(u.size / 1048576)} MB</button>` : '<span class="muted" style="line-height:1.5">The file for your computer isn\'t ready yet. Try again a little later.</span>'}${page}`;
+  return `<span role="status">${u.step === 'newest' ? `You have the newest Shotline, ${esc(state.version)}.` : `You have Shotline ${esc(state.version)}.`}</span>${err}
+    <button class="btn" data-a="upd-look" style="justify-content:center">Look for updates</button>${page}`;
+}
+const updText = () => `${Math.round(state.upd.progress * 100)}% of ${Math.round(state.upd.size / 1048576)} MB`;
+function receiveUpdate(u) {
+  const was = state.upd.step; state.upd = u;
+  if (u.step === 'downloading' && was === 'downloading' && $('updBar')) { $('updBar').style.width = `${Math.round(u.progress * 100)}%`; $('updText').textContent = updText(); return; } // leaves Cancel clickable
+  renderHeader(); if (state.pop === 'update') renderPopover();
+}
 function renderHeader() {
   const seen = viewed(), film = state.scene ? state.scene.film : 'Shotline';
   const sc = state.scene, flash = Date.now() < state.flashUntil, bad = state.errors.length > 0;
@@ -252,7 +276,7 @@ function renderHeader() {
     <button class="btn icon" data-a="open" title="Open another project folder" aria-label="Open another project folder">${ICON.folder}</button>
     <button class="btn icon" data-a="reveal" title="Show this project's folder" aria-label="Show this project's folder">${ICON.reveal}</button>
     <div class="spacer"></div>
-    ${state.version ? `<button class="credit mono" data-a="releases" title="Shotline ${esc(state.version)}. Click to see the newest version on GitHub">v${esc(state.version)}</button>` : ''}
+    ${state.version ? `${updNew() ? `<button class="btn small" id="verBtn" data-a="pop" data-v="update" aria-expanded="${state.pop === 'update'}" title="Shotline ${esc(state.upd.version)} is out. You have ${esc(state.version)}">Update to v${esc(state.upd.version)}</button>` : `<button class="credit mono" id="verBtn" data-a="pop" data-v="update" aria-expanded="${state.pop === 'update'}" title="Shotline ${esc(state.version)}. Click to look for an update">v${esc(state.version)}</button>`}` : ''}
     ${state.autoNote ? `<span class="muted" style="font-size:11.5px">${esc(state.autoNote)}</span>` : ''}
     <div class="seg" role="group" aria-label="Appearance">
       ${[['light', 'Light', ICON.sun], ['dark', 'Dark', ICON.moon], ['auto', 'Auto', ICON.auto]].map(([v, l, i]) =>
@@ -611,7 +635,7 @@ function renderTimeline() {
 function renderPopover() {
   const pop = $('popover');
   if (!state.pop) { pop.hidden = true; return; }
-  const btn = state.pop === 'export' ? $('exportBtn') : document.querySelector('[data-v="location"]');
+  const btn = state.pop === 'export' ? $('exportBtn') : state.pop === 'update' ? $('verBtn') : document.querySelector('[data-v="location"]');
   if (btn) { const r = btn.getBoundingClientRect(); pop.style.top = `${r.bottom + 8}px`; pop.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
   if (state.pop === 'projects') {
     const r = document.querySelector('.title-btn').getBoundingClientRect();
@@ -623,6 +647,10 @@ function renderPopover() {
     return;
   }
   pop.style.left = 'auto';
+  if (state.pop === 'update') {
+    pop.innerHTML = `<div class="pop-head">Updates<button class="btn icon small" data-a="pop" data-v="" aria-label="Close">×</button></div>${updateBox()}`;
+    pop.hidden = false; return;
+  }
   if (state.pop === 'export') {
     const e = state.exp, sc = state.scene;
     const dims = (w) => (sc ? `${w}×${Math.round(w / sc.aspect / 2) * 2}` : '');
@@ -733,7 +761,7 @@ document.addEventListener('click', async (ev) => {
   switch (a) {
     case 'tab': if (v === 'shot') closeViewport(); state.tab = v; renderSide(); break; // the Shot tab edits the film, so show the film
     case 'theme': state.settings = await api.call('settings:set', { theme: v }); renderAll(); break;
-    case 'pop': state.pop = state.pop === v || !v ? null : v; if (state.pop === 'projects') state.projects = await api.call('project:list'); renderHeader(); renderPopover(); break;
+    case 'pop': state.pop = state.pop === v || !v ? null : v; if (state.pop === 'projects') state.projects = await api.call('project:list'); renderHeader(); renderPopover(); if (state.pop === 'update' && ['idle', 'newest', 'failed'].includes(state.upd.step)) api.call('update:look'); break;
     case 'switch-project': if (busy()) break; closeViewport(); if (!el.classList.contains('on')) await api.call('project:switch', el.dataset.f); state.pop = null; renderPopover(); break;
     case 'play-render': state.playing_render = v; showInViewport(v); renderSide(); break;
     case 'close-view': closeViewport(); break;
@@ -774,6 +802,10 @@ document.addEventListener('click', async (ev) => {
     case 'up-close': { const c = document.querySelector('.rv-compare'); if (c) c.remove(); break; }
     case 'up-part': state.up.part = !!v; if (v && !(state.up.to > state.up.from)) useScene(); renderSide(); break;
     case 'up-scene': useScene(); renderSide(); break;
+    case 'upd-look': api.call('update:look'); break;
+    case 'upd-get': api.call('update:download'); break;
+    case 'upd-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('update:cancel'); break;
+    case 'upd-install': api.call('update:install'); break;
     case 'releases': api.call('app:releases'); break;
     case 'up-credit': api.call('upscale:folder', 'credit'); break;
     case 'up-get': api.call('upscale:folder', 'get'); break;
@@ -1063,6 +1095,7 @@ async function init() {
   state.settings = d.settings; state.version = d.version;
   state.exports = d.exports || [];
   api.call('upscale:get').then(receiveUpscale);
+  api.onUpdate(receiveUpdate); api.call('update:get').then(receiveUpdate);
   state.file = d.project.file;
   receive({ scene: d.scene, errors: d.errors || [], warnings: d.warnings || [], history: d.history, changedAt: Date.now() });
   setInterval(() => { applyTheme(); renderHeader(); if (state.tab === 'changes') renderSide(); }, 15000);
@@ -1110,7 +1143,18 @@ async function smoke() {
       return { id, points: p.length / 3, size: s.toArray().map((v) => Math.round(v * 10) / 10), finite: p.every(Number.isFinite), flat: !!m.material.flatShading }; });
     step('sculpted shapes', built, built.every((b) => !b.missing && b.finite && b.points >= 3) && Math.abs(built[0].size[1] - 9) < 0.3 && Math.abs(built[1].size[0] - 3) < 0.01 && built[1].flat && built[2].flat && built[2].size[0] > 39);
     step('model loads and animates', { problems: stage.problems, height: Math.round(size * 100) / 100, q0, q1 }, !stage.problems.length && Math.abs(size - 1.2) < 0.02 && Math.abs(q1 - q0) > 0.5);
-    step('shows its version', $('header').querySelector('[data-a="releases"]').textContent, $('header').querySelector('[data-a="releases"]').textContent === `v${state.version}` && /^\d+\.\d+\.\d+$/.test(state.version));
+    step('shows its version', $('verBtn').textContent, $('verBtn').textContent === `v${state.version}` && /^\d+\.\d+\.\d+$/.test(state.version));
+    // Updates: finds one, downloads it, can be cancelled, and checks the file before using it. The pretend GitHub is on this computer.
+    { await api.call('smoke:update'); $('verBtn').click();
+    const found = await waitFor(() => state.upd.step === 'found', 8000); await sleep(100);
+    const offer = $('popover').textContent, head = $('verBtn').textContent; await api.call('smoke:capture', 'ui-update-found');
+    const tap = (a) => { const b = $('popover').querySelector(`[data-a="${a}"]`); if (b) b.click(); return !!b; };
+    tap('upd-get'); await waitFor(() => state.upd.progress > 0.2, 5000); await api.call('smoke:capture', 'ui-update-running');
+    const half = state.upd.progress; tap('upd-cancel'); const stopped = await waitFor(() => state.upd.step === 'found', 5000);
+    tap('upd-get'); const got = await waitFor(() => state.upd.step === 'ready', 10000); await sleep(100);
+    const last = $('popover').textContent; await api.call('smoke:capture', 'ui-update-ready'); const after = await api.call('update:install');
+    step('finds, downloads and checks an update', { head, offer: offer.slice(0, 160), half, last: last.slice(0, 160), after: after.step, error: after.error }, found && head === 'Update to v99.0.0' && /A test update/.test(offer) && half > 0.2 && half < 1 && stopped && got && /downloaded and checked/.test(last) && after.step === 'ready' && !after.error); }
+    state.pop = null; renderAll();
     await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
     state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);
     step('ui light', await api.call('smoke:capture', 'ui-light'));
