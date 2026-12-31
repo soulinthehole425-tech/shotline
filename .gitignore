@@ -5,3 +5,4 @@ out/
 dist/
 src/vendor/
 *.fbx
+projects/*/notes.yaml

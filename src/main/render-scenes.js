@@ -82,8 +82,8 @@ function matchFilm(cuts, duration, shots) {
 }
 
 const busy = new Map();
-// film: { film, shots } of the project this video is named after, or null.
-function scenesOf(ffmpeg, file, film) {
+// filmOf: gives { film, shots } of the project this video is named after, or null. Only asked when the video has to be measured.
+function scenesOf(ffmpeg, file, filmOf) {
   const saved = load(file);
   if (saved) return Promise.resolve(saved);
   if (!busy.has(file)) {
@@ -92,7 +92,7 @@ function scenesOf(ffmpeg, file, film) {
       const { frames, duration } = await measure(ffmpeg, file);
       if (!(duration > 0)) return null;
       const cuts = findCuts(frames, duration);
-      const named = film && matchFilm(cuts, duration, film.shots);
+      const film = cuts.length ? await filmOf() : null, named = film && matchFilm(cuts, duration, film.shots);
       const marks = [0, ...cuts, duration];
       const data = { size, film: named ? film.film : null, shots: named || marks.slice(1).map((t, i) => ({ name: `Scene ${i + 1}`, length: t - marks[i] })) };
       save(file, data);

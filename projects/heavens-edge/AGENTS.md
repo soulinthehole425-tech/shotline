@@ -12,7 +12,7 @@ Turn the person's plain-English requests ("slower push-in on the bridge", "make 
 - **Never use Blender or any other 3D program or script** to build characters, sets or previews. Build everything
   from Shotline's own shapes in `scene.yaml`: `lathe`, `tube` and `mesh` for people and creatures, with `finish` and
   `texture`. If something can't be done that way, say so and ask; don't reach for another tool.
-- Edit `scene.yaml` only. Don't write code, don't create other files, and don't render anything:
+- Edit `scene.yaml` only (and `notes.yaml`, see below). Don't write code, don't create other files, and don't render anything:
   Shotline draws the preview and exports the MP4 itself (its **Export** button).
 - Make small, targeted edits and keep the person's comments and layout.
 - Save once per request. Each save shows up in Shotline's **Changes** list with an Undo button.
@@ -20,6 +20,18 @@ Turn the person's plain-English requests ("slower push-in on the bridge", "make 
   so they can watch it and react.
 - If Shotline shows an error after your save, the YAML or a value was invalid: fix it.
   The app keeps showing the last version that worked until you do.
+
+## Notes from the person
+
+They can pin notes to a moment in Shotline. The notes are saved in `notes.yaml`, beside `scene.yaml`. When they say
+"fix my notes" (or mention their notes), read that file and work through every note with `done: false`:
+
+- `on: preview` is this film's live preview; anything else is a video in the Renders folder. `time` is in seconds from
+  its start, and `shot` says which shot that was when they wrote it.
+- Fix it in `scene.yaml`. A note on a finished video that didn't come from this preview may need a new clip instead:
+  say so and ask first, above all if it costs money.
+- Then set that note's `done: true` and add `reply:` with one short line on what you changed. Leave everything else in
+  the file alone, and never mark a note done that you couldn't fix: tell the person why instead.
 
 ## scene.yaml reference
 

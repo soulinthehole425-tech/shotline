@@ -1,9 +1,9 @@
 // A real human body for `body: real`: one connected skin that follows the same joints as our own figures.
 // The skin is Meta's Momentum Human Rig (Apache 2.0, see src/vendor/mhr). The movement is all ours, from person.js.
 import * as THREE from 'three';
-import { JOINTS, BODY as B } from './person.js';
+import { BODY as B } from './person.js';
 
-const J = Object.fromEntries(JOINTS.map((n, i) => [n, i])), V = (a) => new THREE.Vector3(...a), I = new THREE.Quaternion();
+const V = (a) => new THREE.Vector3(...a), I = new THREE.Quaternion();
 let loading = null;
 export const loadBody = () => (loading = loading || fetch(new URL('../vendor/mhr/body.bin', import.meta.url)).then((r) => { if (!r.ok) throw new Error('the body file is missing'); return r.arrayBuffer(); }).then(readBody).catch((e) => { loading = null; throw e; }));
 

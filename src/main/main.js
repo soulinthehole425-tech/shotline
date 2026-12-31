@@ -1,5 +1,6 @@
 // Shotline main process: window, project folder, scene.yaml watching, saving, and MP4 export.
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, nativeTheme, powerSaveBlocker, powerMonitor, screen } = require('electron');
+const { Worker } = require('worker_threads');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -11,6 +12,7 @@ const { scenesOf, saveScenes } = require('./render-scenes');
 const upscale = require('./upscale');
 const check = require('./check');
 const update = require('./update');
+const library = require('./library');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
@@ -102,12 +104,16 @@ function addHistory(source, changes, prevText) {
 
 function publicHistory() { return project.history.map(({ prevText, ...rest }, i) => ({ ...rest, canUndo: prevText != null, newer: i })); }
 
-function readScene(initial) {
+const savedAt = (file) => { try { return fs.statSync(file).mtimeMs; } catch { return Date.now(); } };
+// ready: a film that was already read in the background (see openFilm), so it isn't read twice.
+function readScene(initial, ready) {
   let text;
-  try { text = fs.readFileSync(project.file, 'utf8'); } catch (e) { send('scene:update', { errors: [`Can't read scene.yaml: ${e.message}`] }); return; }
+  try { text = ready ? ready.text : fs.readFileSync(project.file, 'utf8'); } catch (e) { send('scene:update', { errors: [`Can't read scene.yaml: ${e.message}`] }); return; }
   if (!initial && text === project.text) return;
   const prevText = project.goodText, prevScene = project.scene; // undo goes back to a version that worked, never to a broken one
-  const { scene, errors, warnings } = parseScene(text);
+  const known = recent.get(project.file);
+  const { scene, errors, warnings: said } = ready ? ready.parsed : known && known.text === text ? known.parsed : parseScene(text), warnings = said.slice();
+  remember(project.file, text, { scene, errors, warnings: said });
   if (scene) linkModels(scene.objects, warnings);
   const fromApp = project.lastAppWrite !== null && text === project.lastAppWrite;
   project.lastAppWrite = null;
@@ -121,7 +127,59 @@ function readScene(initial) {
     project.scene = scene; project.goodText = text;
   }
   project.pendingLabel = null;
-  send('scene:update', { scene: project.scene, errors, warnings, history: publicHistory(), changedAt: Date.now(), fresh: entry ? entry.id : null, file: project.file });
+  send('scene:update', { scene: project.scene, errors, warnings, history: publicHistory(), changedAt: initial ? savedAt(project.file) : Date.now(), fresh: entry ? entry.id : null, file: project.file,
+    ...(ready && initial ? { switched: true, exports: listExports() } : {}) });
+}
+
+// Films read a moment ago, so going back to one is instant. Only a few, as a big one takes a lot of memory.
+const recent = new Map();
+function remember(file, text, parsed) {
+  recent.delete(file); recent.set(file, { text, parsed });
+  let size = 0;
+  for (const [f, x] of [...recent].reverse()) { size += x.text.length; if (f !== file && size > 30e6) recent.delete(f); }
+  while (recent.size > 6) recent.delete(recent.keys().next().value);
+}
+function parseAside(text) { // reads a film without holding up the window; stop() gives null
+  let stop;
+  const done = new Promise((ok, no) => {
+    const w = new Worker(path.join(__dirname, 'parse-worker.js'), { workerData: text });
+    stop = () => { ok(null); w.terminate(); };
+    w.once('message', ok); w.once('error', no); w.once('exit', () => no(new Error('reading it stopped early')));
+  });
+  return { stop, done };
+}
+// The open film was saved, by an AI or an editor. A small one is read at once; a big one aside, so the window never freezes.
+async function readChange() {
+  const file = project.file;
+  try {
+    const text = await fs.promises.readFile(file, 'utf8');
+    if (project.file !== file || text === project.text) return;
+    if (text.length < 200000) { readScene(false); return; }
+    const parsed = await parseAside(text).done;
+    if (project.file !== file || text === project.text) return; // another film, or it was read meanwhile
+    if (await fs.promises.readFile(file, 'utf8') !== text) return; // saved again: that save has its own turn
+    readScene(false, { text, parsed });
+  } catch { if (project.file === file) readScene(false); } // says what's wrong
+}
+// Opens another film in the same window. It is read in the background first, and the film on screen stays until the new one is ready.
+let opening = null;
+async function openFilm(dir) {
+  if (opening) { const o = opening; opening = null; o.stop(); }
+  const file = path.join(dir, 'scene.yaml');
+  if (!fs.existsSync(file)) return { ok: false, error: 'That folder has no scene.yaml.' };
+  if (dir === project.dir && project.loaded) return { ok: true, same: true };
+  const me = opening = { stop() {} };
+  let text, parsed;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+    const known = recent.get(file);
+    if (known && known.text === text) parsed = known.parsed;
+    else if (opening === me) { const r = parseAside(text); me.stop = r.stop; parsed = await r.done; }
+  } catch (e) { if (opening === me) { opening = null; return { ok: false, error: `Couldn't open that film: ${e.message}` }; } }
+  if (opening !== me) return { ok: false, replaced: true }; // another film was picked meanwhile
+  opening = null;
+  if (job) return { ok: false, error: 'An export is running. Wait for it to finish, or cancel it, then open the other film.' };
+  return openProject(dir, { text, parsed });
 }
 
 // Model files are read from the project folder. The address carries the file's date, so a replaced file is loaded again.
@@ -131,6 +189,7 @@ function linkModels(list, warnings) {
     for (const m of o.shape === 'person' ? o.moves : []) {
       if (m.do !== 'play') continue;
       const f = findMovement(m.file);
+      delete m.problem;
       if (f) m.url = `app://shotline/__movement/${encodeURIComponent(path.basename(f))}?v=${Math.round(fs.statSync(f).mtimeMs)}`;
       else m.problem = `can't find "${m.file}.fbx" in ${path.resolve(movementsDir())}. Download it from mixamo.com and put it there.`;
     }
@@ -143,18 +202,19 @@ function linkModels(list, warnings) {
   }
 }
 
-function openProject(dir) {
+function openProject(dir, ready) {
   const file = path.join(dir, 'scene.yaml');
   if (!fs.existsSync(file)) return { ok: false, error: 'That folder has no scene.yaml.' };
   clearTimeout(project.timer); clearTimeout(project.exportTimer); // nothing left over from the previous film
   if (project.watcher) project.watcher.close();
   if (project.exportWatcher) { project.exportWatcher.close(); project.exportWatcher = null; }
-  Object.assign(project, { dir, file, text: '', goodText: null, scene: null, history: [], lastAppWrite: null });
-  readScene(true);
+  Object.assign(project, { dir, file, loaded: true, text: '', goodText: null, scene: null, history: [], lastAppWrite: null });
+  readScene(true, ready);
   project.watcher = fs.watch(dir, (evt, name) => {
+    if (name && name.toLowerCase() === 'notes.yaml') { clearTimeout(project.notesTimer); project.notesTimer = setTimeout(() => send('notes:update'), 150); return; }
     if (name && name.toLowerCase() !== 'scene.yaml') return;
     clearTimeout(project.timer);
-    project.timer = setTimeout(() => readScene(false), 120); // editors often save in several steps
+    project.timer = setTimeout(readChange, 120); // editors often save in several steps
   });
   project.watcher.on('error', (e) => send('scene:update', { errors: [`Stopped watching the project folder: ${e.message}`] }));
   if (!HIDDEN) saveSettings({ lastProject: dir });
@@ -172,7 +232,7 @@ function writeScene(text, label) {
 
 // ---------- Export ----------
 let job = null;
-const slugOf = (film) => (film || 'film').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'film';
+const { slugOf } = library;
 // Every film's videos and storyboards go into one shared folder (Renders, see homeDir),
 // named after the film. The Renders tab lists all of them, newest first.
 const rendersDir = () => (SMOKE ? path.join(ROOT, 'smoke-output', 'renders') : (settings.rendersDir || path.join(homeDir(), 'Renders')));
@@ -197,17 +257,25 @@ function freeName(dir, base, ext) {
 }
 // The picture shown for a storyboard PDF: its own PNG (single page) or page 1.
 const sheetPreview = (dir, pdf) => [pdf.replace(/\.pdf$/i, '.png'), pdf.replace(/\.pdf$/i, '_p1.png')].find((f) => fs.existsSync(path.join(dir, f))) || null;
+const isRender = (f) => /^[^.].*\.mp4$/i.test(f) || /_storyboard_v\d+\.pdf$/i.test(f);
+function exportOf(dir, f, films, marks) {
+  let st; try { st = fs.statSync(path.join(dir, f)); } catch { return null; } // deleted or renamed this very moment
+  const kind = /\.pdf$/i.test(f) ? 'storyboard' : 'video';
+  const film = library.filmOf(f, films), m = marks[f] || {};
+  return { name: f, file: path.join(dir, f), mtime: st.mtimeMs, size: st.size, kind, preview: kind === 'storyboard' ? sheetPreview(dir, f) : null,
+    film: film ? film.film : null, dir: film ? film.dir : null, mine: !!(film && film.current), label: library.labelOf(f, film),
+    mark: ['ok', 'fix'].includes(m.mark) && (!m.size || m.size === st.size) ? m.mark : '', picture: Number.isFinite(m.picture) ? m.picture : null }; // a replaced video has to be judged again
+}
 function listExports() {
   const dir = rendersDir();
-  if (!project.dir || !fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => /^[^.].*\.mp4$/i.test(f) || /_storyboard_v\d+\.pdf$/i.test(f))
-    .flatMap((f) => {
-      let st; try { st = fs.statSync(path.join(dir, f)); } catch { return []; } // deleted or renamed this very moment
-      const kind = /\.pdf$/i.test(f) ? 'storyboard' : 'video';
-      return { name: f, file: path.join(dir, f), mtime: st.mtimeMs, size: st.size, kind, preview: kind === 'storyboard' ? sheetPreview(dir, f) : null };
-    })
+  if (!fs.existsSync(dir)) return [];
+  const films = listProjects(), marks = library.readMarks(dir);
+  return fs.readdirSync(dir).filter(isRender).map((f) => exportOf(dir, f, films, marks)).filter(Boolean)
     .sort((a, b) => b.mtime - a.mtime).slice(0, 300);
 }
+// One render, without going through the whole folder: a playing video and every small picture ask for theirs.
+const renderNamed = (name) => (typeof name === 'string' && name === path.basename(name) && isRender(name) ? exportOf(rendersDir(), name, listProjects(), library.readMarks(rendersDir())) : null);
+const videoNamed = (name) => { const x = renderNamed(name); return x && x.kind === 'video' ? x : null; };
 function watchExports() {
   const dir = rendersDir();
   try { fs.mkdirSync(dir, { recursive: true }); } catch { return; }
@@ -227,9 +295,9 @@ function watchExports() {
 }
 // Send a render to the preview. Videos ask for pieces of the file (that's how jumping to a point works), so answer with just that piece.
 const MIME = { '.mp4': 'video/mp4', '.png': 'image/png', '.pdf': 'application/pdf', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ktx2': 'image/ktx2' };
-function serveFile(file, range) {
+function serveFile(file, range, keep) { // keep: the address changes when the picture does, so it can be kept
   const size = fs.statSync(file).size, m = /^bytes=(\d*)-(\d*)$/.exec(range || '');
-  const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+  const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes', ...(keep ? { 'Cache-Control': 'max-age=31536000, immutable' } : {}) };
   let start = 0, end = size - 1, status = 200;
   if (m && (m[1] || m[2])) {
     if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); }
@@ -242,24 +310,25 @@ function serveFile(file, range) {
   return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status, headers });
 }
 // Film projects Shotline knows about: every folder with a scene.yaml in projects/, plus the open one.
+const filmNames = new Map(); // scene.yaml is only read again when it changes
+// The name sits at the top, so a big film isn't read to its end just for that.
+function startOf(file) { const h = fs.openSync(file, 'r'); try { const b = Buffer.alloc(16384); return b.toString('utf8', 0, fs.readSync(h, b, 0, b.length, 0)); } finally { fs.closeSync(h); } }
 function listProjects() {
   const base = projectsDir();
   let dirs = [];
   try { dirs = fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(base, d.name)); } catch { /* none */ }
-  if (project.dir && !dirs.includes(project.dir)) dirs.push(project.dir);
+  for (const d of [project.dir, SMOKE && project.originalFile && path.dirname(project.originalFile)]) if (d && !dirs.includes(d)) dirs.push(d);
   return dirs.filter((d) => fs.existsSync(path.join(d, 'scene.yaml'))).map((d) => {
-    let film = path.basename(d);
-    try { const m = /^film:\s*(.+)$/m.exec(fs.readFileSync(path.join(d, 'scene.yaml'), 'utf8')); if (m) film = m[1].replace(/\s+#.*$/, '').replace(/^["']|["']$/g, ''); } catch { /* keep folder name */ }
-    return { dir: d, film, current: d === project.dir };
-  });
+    const file = path.join(d, 'scene.yaml'); let film = path.basename(d), at = 0;
+    try { at = fs.statSync(file).mtimeMs; } catch { /* just deleted */ }
+    const known = filmNames.get(d); if (known && known.at === at) return { dir: d, film: known.film, at, current: d === project.dir };
+    try { const m = /^film:[ \t]*(\S.*)\n/m.exec(startOf(file)) || /^film:\s*(.+)$/m.exec(fs.readFileSync(file, 'utf8')); if (m) film = m[1].replace(/\s+#.*$/, '').replace(/^["']|["']$/g, ''); } catch { /* keep folder name */ }
+    filmNames.set(d, { at, film });
+    return { dir: d, film, at, current: d === project.dir };
+  }).sort((a, b) => b.at - a.at); // the ones worked on last come first
 }
 
-// The film a render is named after: "the-climb-kling_v2.mp4" belongs to The Climb.
-function filmOfRender(name) {
-  const base = slugOf(name.replace(/(_storyboard)?(_v\d+)?\.\w+$/, ''));
-  return listProjects().map((p) => ({ ...p, slug: slugOf(p.film) }))
-    .filter((p) => base === p.slug || base.startsWith(`${p.slug}-`)).sort((a, b) => b.slug.length - a.slug.length)[0] || null;
-}
+const filmOfRender = (name) => library.filmOf(name, listProjects());
 
 function ffmpegPath() {
   // When packaged, the binary sits outside the asar archive.
@@ -268,15 +337,15 @@ function ffmpegPath() {
 
 // ---------- IPC ----------
 ipcMain.handle('app:init', () => ({
-  settings, smoke: SMOKE, version: app.getVersion(),
+  settings, engine: 2, smoke: SMOKE, version: app.getVersion(),
   project: { dir: project.dir, file: project.file },
-  scene: project.scene, history: publicHistory(), exports: listExports(),
-  ...(project.scene ? {} : parseScene(project.text))
+  opening: !project.loaded, scene: project.scene, history: publicHistory(), exports: listExports(),
+  ...(project.scene || !project.loaded ? {} : parseScene(project.text))
 }));
 // Every change the app makes goes through here, so a broken or locked file gives a clear message instead of failing silently.
 function safeWrite(make, label) {
   readScene(false); // pick up an edit saved a moment ago, so this change never overwrites it
-  if (parseScene(project.text).errors.length) return { ok: false, error: "scene.yaml has a mistake in it, so Shotline can't change it yet. Fix the error shown above first (or ask your AI to)." };
+  if (recent.get(project.file)?.parsed.errors.length) return { ok: false, error: "scene.yaml has a mistake in it, so Shotline can't change it yet. Fix the error shown above first (or ask your AI to)." };
   try { writeScene(make(), label); return { ok: true }; }
   catch (e) { return { ok: false, error: e.message }; }
 }
@@ -294,9 +363,8 @@ ipcMain.handle('scene:undo', (_e, id) => {
 ipcMain.handle('project:open', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Open a Shotline project folder', properties: ['openDirectory'] });
   if (r.canceled || !r.filePaths[0]) return { ok: false };
-  const res = openProject(r.filePaths[0]);
-  if (res.ok) reloadPage();
-  if (!res.ok) dialog.showMessageBox(win, { type: 'warning', message: res.error, detail: 'Pick a folder that has a scene.yaml file in it.' });
+  const res = await openFilm(r.filePaths[0]);
+  if (!res.ok && !res.replaced) dialog.showMessageBox(win, { type: 'warning', message: res.error, detail: 'Pick a folder that has a scene.yaml file in it.' });
   return res;
 });
 ipcMain.handle('app:releases', () => { shell.openExternal(update.PAGE); });
@@ -351,14 +419,17 @@ ipcMain.handle('update:install', async () => {
   return upd;
 });
 ipcMain.handle('project:reveal', () => shell.openPath(project.dir));
+// The window opens first, filled in; then it asks for the film it was on last time.
+ipcMain.handle('project:start', async () => {
+  const r = await openFilm(project.dir);
+  return r.ok || r.replaced || project.loaded ? r : openFilm(sampleDir());
+});
 ipcMain.handle('project:list', () => listProjects());
 ipcMain.handle('project:switch', (_e, dir) => {
   if (!listProjects().some((p) => p.dir === dir)) return { ok: false, error: 'Unknown project.' };
-  const r = openProject(dir);
-  if (r.ok) reloadPage();
-  return r;
+  return openFilm(dir);
 });
-const isExport = (file) => listExports().some((x) => x.file === file);
+const isExport = (file) => typeof file === 'string' && path.dirname(file) === path.resolve(rendersDir()) && isRender(path.basename(file)) && fs.existsSync(file);
 // Storyboard sheet: the page pictures come from the editor; save them as PNG and print them into one PDF.
 ipcMain.handle('storyboard:save', async (_e, { film, pages }) => {
   if (!project.dir || !Array.isArray(pages) || !pages.length || pages.some((p) => typeof p !== 'string' || !p.startsWith('data:image/png;base64,'))) return { ok: false, error: 'Nothing to save.' };
@@ -386,20 +457,37 @@ ipcMain.handle('storyboard:save', async (_e, { film, pages }) => {
 });
 // The scenes inside a finished video, so the timeline can follow it.
 ipcMain.handle('render:scenes', async (_e, name) => {
-  const x = listExports().find((e) => e.name === name);
+  const x = renderNamed(name);
   if (!x) return null;
   const film = filmOfRender(name), about = film ? { film: film.film, dir: film.dir, current: film.current } : null;
   if (x.kind === 'storyboard') return { about };
-  let shots = null;
-  if (film) { try { const { scene } = parseScene(fs.readFileSync(path.join(film.dir, 'scene.yaml'), 'utf8')); shots = scene && scene.shots; } catch { /* no names, then */ } }
-  const found = await scenesOf(ffmpegPath(), x.file, shots ? { film: film.film, shots } : null);
+  // Only a video that was never measured needs the film's shots, for their names.
+  const found = await scenesOf(ffmpegPath(), x.file, async () => {
+    if (!film) return null;
+    try {
+      const file = path.join(film.dir, 'scene.yaml'), known = recent.get(file), text = known ? null : await fs.promises.readFile(file, 'utf8');
+      const { scene } = known ? known.parsed : await parseAside(text).done;
+      return scene && { film: film.film, shots: scene.shots };
+    } catch { return null; }
+  });
   return { about, shots: found ? found.shots.map((s) => ({ name: String(s.name || ''), length: Number(s.length) })) : [] };
+});
+// Notes belong to the film. A video that isn't named after any film keeps its notes beside the videos.
+const notesDir = (name) => { if (!name) return project.dir; const x = renderNamed(name); return x ? x.dir || rendersDir() : null; };
+ipcMain.handle('notes:get', (_e, name) => { const dir = notesDir(name); if (!dir) return { list: [], error: null }; const r = library.readNotes(dir); return { list: library.publicNotes(r.list), error: r.error, file: library.notesFile(dir) }; });
+ipcMain.handle('notes:add', (_e, { name, time, shot, note } = {}) => { const dir = notesDir(name); return dir ? library.addNote(dir, { on: name || 'preview', time, shot, note }) : { ok: false, error: 'That video is gone.' }; });
+ipcMain.handle('notes:set', (_e, { name, id, done, remove } = {}) => { const dir = notesDir(name); return dir ? library.setNote(dir, String(id), { done, remove }) : { ok: false, error: 'That video is gone.' }; });
+ipcMain.handle('render:mark', (_e, { name, mark, picture } = {}) => {
+  const x = renderNamed(name); if (!x) return { ok: false, error: 'That video is gone.' };
+  try { library.setMark(rendersDir(), name, mark !== undefined ? { mark: ['ok', 'fix'].includes(mark) ? mark : '', size: mark ? x.size : null } : { picture: Number.isFinite(picture) ? Math.round(picture * 1000) / 1000 : null }); }
+  catch (e) { return { ok: false, error: `Couldn't save that: ${e.message}` }; }
+  return { ok: true, exports: listExports() };
 });
 ipcMain.handle('file:reveal', (_e, file) => { if (isExport(file)) shell.showItemInFolder(file); });
 ipcMain.handle('file:open', (_e, file) => (isExport(file) ? shell.openPath(file) : 'Not an export of this project.'));
 ipcMain.handle('settings:set', (_e, patch) => { saveSettings(patch); return settings; });
 
-// An export belongs to the page that started it. If that page goes away (another film opened, or it crashed),
+// An export belongs to the page that started it. If that page crashes,
 // stop FFmpeg and throw the half-made file away, or every later export would be refused as "already running".
 function dropJob() {
   if (!job) return;
@@ -408,7 +496,6 @@ function dropJob() {
   j.proc.once('close', () => fs.rm(j.part, { force: true }, () => {}));
   if (j.proc.exitCode !== null || j.proc.signalCode !== null) fs.rm(j.part, { force: true }, () => {});
 }
-function reloadPage() { dropJob(); win.webContents.reload(); }
 ipcMain.handle('export:start', (_e, { width, height, fps, film, topDown, shots }) => {
   if (job) return { ok: false, error: 'An export is already running.' };
   if (up) return { ok: false, error: 'A video is being made 1080p. Wait for it to finish, or cancel it, then export.' };
@@ -459,8 +546,12 @@ let up = null; // { job, state } while a video is being sharpened
 let upLast = null; // how the last one ended
 const upTool = () => upscale.findTool([settings.upscalerDir, path.join(ROOT, 'src', 'vendor', 'real-esrgan'), path.join(homeDir(), 'Tools', 'Real-ESRGAN')]); // your own choice, the one inside Shotline, then the Tools folder
 const onBattery = () => { try { return powerMonitor.isOnBatteryPower(); } catch { return false; } };
-const videoNamed = (name) => listExports().find((x) => x.name === name && x.kind === 'video');
-const upInfo = new Map();
+const isServed = (name) => (/\.png$/i.test(name) ? fs.existsSync(path.join(rendersDir(), name.replace(/(_p1)?\.png$/i, '.pdf'))) && /_storyboard_v\d+(_p1)?\.png$/i.test(name) : isRender(name));
+const upInfo = new Map(); // each video's size and length, kept in Renders/.pictures so opening Shotline doesn't look through all of them again
+const sizesFile = () => path.join(rendersDir(), '.pictures', 'sizes.json');
+let sizesRead = false;
+function readSizes() { if (sizesRead) return; sizesRead = true; try { for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(sizesFile(), 'utf8')))) if (v && v.duration > 0) upInfo.set(k, v); } catch { /* none yet */ } }
+const sizeKey = (x) => `${x.name}|${x.mtime}|${x.size}`;
 function nextBigPath(name, part) {
   const base = `${name.replace(/\.mp4$/i, '').replace(/_v\d+$/, '')}-1080p${part ? '-part' : ''}`;
   return freeName(rendersDir(), base, 'mp4');
@@ -468,19 +559,21 @@ function nextBigPath(name, part) {
 const upState = () => ({ running: up ? up.state : null, last: upLast });
 ipcMain.handle('upscale:get', () => upState());
 async function sizeOf(x) {
-  const key = `${x.name}|${x.mtime}|${x.size}`;
+  readSizes(); const key = sizeKey(x);
   if (!upInfo.has(key)) { const i = await upscale.probe(ffmpegPath(), x.file), p = upscale.plan(i); upInfo.set(key, { w: i.w, h: i.h, duration: i.duration, fps: i.rate.split('/').reduce((a, b) => a / b), width: p.width, height: p.height, big: p.k < 1.05 }); }
   return upInfo.get(key);
 }
 // The size tag on each video in the Renders list. Wide films count by their width, so 976x416 is still 480p.
 ipcMain.handle('upscale:sizes', async () => {
-  const left = listExports().filter((x) => x.kind === 'video'), out = {};
-  await Promise.all([0, 1, 2, 3].map(async () => {
+  const all = listExports().filter((x) => x.kind === 'video'), left = all.slice(), tags = {}, seconds = {};
+  readSizes(); const known = upInfo.size;
+  await Promise.all([0, 1].map(async () => {
     for (let x = left.shift(); x; x = left.shift()) {
-      try { const i = await sizeOf(x), long = Math.max(i.w, i.h); out[x.name] = long >= 3000 ? '4K' : i.big ? '1080p' : long > 1000 ? '720p' : '480p'; } catch { /* no tag for a video that can't be read */ }
+      try { const i = await sizeOf(x), long = Math.max(i.w, i.h); seconds[x.name] = i.duration; tags[x.name] = long >= 3000 ? '4K' : i.big ? '1080p' : long > 1000 ? '720p' : '480p'; } catch { /* no tag for a video that can't be read */ }
     }
   }));
-  return out;
+  if (upInfo.size !== known) { try { fs.mkdirSync(path.dirname(sizesFile()), { recursive: true }); fs.writeFileSync(sizesFile(), JSON.stringify(Object.fromEntries(all.map((x) => [sizeKey(x), upInfo.get(sizeKey(x))]).filter(([, v]) => v)))); } catch { /* looked up again next time */ } }
+  return { tags, seconds };
 });
 ipcMain.handle('upscale:info', async (_e, name) => {
   const x = videoNamed(name);
@@ -507,7 +600,7 @@ ipcMain.handle('upscale:start', (_e, { name, from, to } = {}) => {
     if (r.ok) {
       const seconds = (Date.now() - began) / 1000;
       if (!SMOKE && !onBattery() && r.unique > 100) saveSettings({ upscalePace: seconds / r.unique });
-      if (!part) { try { const s = await scenesOf(ffmpegPath(), x.file, null); if (s) saveScenes(out, s.film, s.shots); } catch { /* it can be measured later */ } }
+      if (!part) { try { const s = await scenesOf(ffmpegPath(), x.file, async () => null); if (s) saveScenes(out, s.film, s.shots); } catch { /* it can be measured later */ } }
       upLast = { ok: true, name: r.name, from: name, seconds, card: r.card, note: r.note };
     } else upLast = { ...r, from: name };
     up = null;
@@ -660,6 +753,7 @@ ipcMain.handle('smoke:update', async () => { // a pretend GitHub with a newer ve
   updFake = { url: `${base}latest`, files: `${base}f/` };
 });
 ipcMain.handle('smoke:write', (_e, text) => { if (!SMOKE) return null; const was = fs.readFileSync(project.file, 'utf8'); if (text != null) fs.writeFileSync(project.file, text); return was; });
+ipcMain.handle('smoke:notes', (_e, text) => { if (!SMOKE) return null; const f = library.notesFile(project.dir); if (text != null) fs.writeFileSync(f, text); try { return fs.readFileSync(f, 'utf8'); } catch { return null; } });
 ipcMain.handle('smoke:touchScene', () => {
   // Simulate an AI edit: change the lens of shot 2 from outside the app.
   const text = project.text.replace(/lens: 50\b/, 'lens: 85');
@@ -675,7 +769,7 @@ ipcMain.handle('smoke:done', (_e, report) => {
   const out = path.join(ROOT, 'smoke-output', 'report.json');
   fs.writeFileSync(out, JSON.stringify(report, null, 2));
   // Put the sample back the way it was.
-  if (project.originalText) fs.writeFileSync(project.file, project.originalText);
+  if (project.originalText) fs.writeFileSync(project.originalFile, project.originalText);
   setTimeout(() => app.quit(), 200);
   return true;
 });
@@ -695,13 +789,13 @@ function openingBounds() {
 function createWindow() {
   win = new BrowserWindow({
     ...openingBounds(), minWidth: 1100, minHeight: 700, show: false,
-    title: 'Shotline', backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1012' : '#F6F6F5',
+    title: 'Shotline', backgroundColor: (settings.theme === 'dark' || (settings.theme !== 'light' && nativeTheme.shouldUseDarkColors)) ? '#0F1012' : '#F6F6F5',
     autoHideMenuBar: true,
     skipTaskbar: HIDDEN, focusable: !HIDDEN,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: !HIDDEN }
   });
   const q = SMOKE ? `?smoke=1${process.argv.includes('--bench') ? '&bench=1' : ''}`
-    : RENDER ? `?render=1&width=${Number(argVal('width')) || 1920}&seconds=${Number(argVal('seconds')) || 0}&info=${argVal('info') === '0' ? 0 : 1}${STORYBOARD ? '&storyboard=1' : ''}` : '';
+    : RENDER ? `?render=1&width=${Number(argVal('width')) || 1920}&seconds=${Number(argVal('seconds')) || 0}&info=${argVal('info') === '0' ? 0 : 1}${STORYBOARD ? '&storyboard=1' : ''}` : ['dark', 'light'].includes(settings.theme) ? `?theme=${settings.theme}` : '';
   win.loadURL('app://shotline/src/renderer/index.html' + q);
   if (!HIDDEN) win.once('ready-to-show', () => win.show());
   else win.once('ready-to-show', () => { win.setOpacity(0); win.showInactive(); }); // invisible, but it still paints for screenshots
@@ -717,7 +811,7 @@ app.on('second-instance', (_e, argv) => {
   if (!win) return;
   const dir = argVal('project', argv);
   if (dir && job) dialog.showMessageBox(win, { type: 'info', message: 'An export is running.', detail: 'Wait for it to finish, or cancel it, then open the other film.' });
-  else if (dir) { const r = openProject(path.resolve(dir)); if (r.ok) reloadPage(); }
+  else if (dir) openFilm(path.resolve(dir));
   if (win.isMinimized()) win.restore();
   win.focus();
 });
@@ -736,10 +830,16 @@ app.whenReady().then(() => {
       if (!/\.fbx$/i.test(file) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
       return serveFile(file, null);
     }
+    if (rel.startsWith('/__picture/')) { // the small picture that stands for a video
+      const x = videoNamed(path.basename(rel));
+      if (!x) return new Response('Not found', { status: 404 });
+      return library.pictureOf({ ffmpeg: ffmpegPath(), dir: rendersDir(), x, at: x.picture, duration: async () => (await sizeOf(x)).duration })
+        .then((f) => (f ? serveFile(f, null, true) : new Response('No picture', { status: 404 }))).catch(() => new Response('No picture', { status: 404 }));
+    }
     if (rel.startsWith('/__exports/')) {
       const name = path.basename(rel);
       const file = path.join(rendersDir(), name);
-      if (!listExports().some((x) => x.name === name || x.preview === name) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
+      if (!isServed(name) || !fs.existsSync(file)) return new Response('Not found', { status: 404 });
       return serveFile(file, req.headers.get('range'));
     }
     const full = path.normalize(path.join(ROOT, rel));
@@ -749,11 +849,15 @@ app.whenReady().then(() => {
   loadSettings();
   seedProjects();
   // The self-test works on its own fresh copy of the sample, never on your projects.
-  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'report.json'), { force: true }); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); fs.cpSync(path.join(ROOT, 'test', 'sample'), dir, { recursive: true }); process.argv.push(`--project=${dir}`); }
+  if (SMOKE) { const dir = path.join(ROOT, 'smoke-output', 'project'); fs.rmSync(path.join(ROOT, 'smoke-output', 'report.json'), { force: true }); fs.rmSync(path.join(ROOT, 'smoke-output', 'renders'), { recursive: true, force: true }); fs.rmSync(path.join(dir, 'notes.yaml'), { force: true }); fs.mkdirSync(dir, { recursive: true }); fs.cpSync(path.join(ROOT, 'test', 'sample'), dir, { recursive: true }); process.argv.push(`--project=${dir}`); }
   const asked = argVal('project');
   const start = asked ? path.resolve(asked)
     : (!SMOKE && settings.lastProject && fs.existsSync(path.join(settings.lastProject, 'scene.yaml'))) ? settings.lastProject : sampleDir();
-  const opened = openProject(start);
+  if (!HIDDEN) {
+    const dir = fs.existsSync(path.join(start, 'scene.yaml')) ? start : sampleDir();
+    Object.assign(project, { dir, file: path.join(dir, 'scene.yaml'), loaded: false });
+  }
+  const opened = HIDDEN ? openProject(start) : { ok: true };
   if (RENDER && !opened.ok) { process.stdout.write(JSON.stringify({ ok: false, error: opened.error }) + '\n'); app.exit(1); return; }
   if (!opened.ok) openProject(sampleDir());
   if (RENDER) { // give up only when nothing has moved for 10 minutes; a long 4K film may need far more than that in all
@@ -766,8 +870,8 @@ app.whenReady().then(() => {
     }, 5000);
   }
   if (SMOKE) {
-    project.originalText = project.text;
-    setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.file, project.originalText); app.exit(1); }, 240000); // longer than it needs, for when the graphics card is busy
+    project.originalText = project.text; project.originalFile = project.file; // the test opens another film too: only its own copy is ever written back
+    setTimeout(() => { console.error('Smoke test timed out'); if (project.originalText) fs.writeFileSync(project.originalFile, project.originalText); app.exit(1); }, 240000); // longer than it needs, for when the graphics card is busy
   }
   createWindow();
   if (PACKAGED && !HIDDEN) {

@@ -766,6 +766,18 @@ export class Stage {
     renderer.setScissorTest(false); renderer.setViewport(0, 0, full.x, full.y); renderer.setScissor(0, 0, full.x, full.y);
   }
 
+  // Gets the graphics card ready for this film without stopping the window. A film with many lamps can need half a minute the first time.
+  async warm(renderer, camera, fast = false) {
+    const p = pipeFor(renderer, this.scene), gen = this.gen;
+    for (const to of fast ? [p.composer.readBuffer, null] : [p.composer.readBuffer]) {
+      if (this.gen !== gen) return;
+      this.scene.environment = this.envMap(p);
+      renderer.setRenderTarget(to);
+      let done; try { done = renderer.compileAsync(this.scene, camera); } finally { renderer.setRenderTarget(null); }
+      await done;
+    }
+  }
+
   drawView(renderer, camera, fast, part = 1) {
     renderer.toneMappingExposure = this.exposure || 1;
     this.snow.material.uniforms.px.value = this.rain.material.uniforms.px.value = 1 / Math.max(1, renderer.domElement.height);

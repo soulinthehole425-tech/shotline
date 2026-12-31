@@ -17,7 +17,8 @@ and Ying Shan, ICCV Workshops 2021 ([paper](https://arxiv.org/abs/2107.10833)).
 - **[three.js](https://threejs.org)**, MIT License: the 3D view.
 - **[FFmpeg](https://ffmpeg.org)**, GPL version 3 or later, through [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static): makes and reads the videos. It runs as a separate program.
 - **[Electron](https://www.electronjs.org)**, MIT License: the app window.
-- **[yaml](https://github.com/eemeli/yaml)**, ISC License: reads `scene.yaml`.
+- **[yaml](https://github.com/eemeli/yaml)**, ISC License: reads and saves `scene.yaml`.
+- **[js-yaml](https://github.com/nodeca/js-yaml)**, MIT License: reads big `scene.yaml` files quickly.
 
 ## Used if you have them, not included
 

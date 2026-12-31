@@ -1,0 +1,20 @@
+// node test/library.test.cjs : film matching, labels, marks and notes, in a temporary folder.
+const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), L = require('../src/main/library');
+const films = [{ dir: '/p/the-climb', film: 'The Climb' }, { dir: '/p/menace-vs-mara', film: 'Menace vs Mara' }, { dir: '/p/menace', film: 'Menace' }, { dir: '/p/copy', film: 'The Climb', current: true }];
+assert.equal(L.filmOf('the-climb-kling_v2.mp4', films).dir, '/p/copy');
+assert.equal(L.filmOf('Menace-vs-Mara-15s-kling_v1.mp4', films).film, 'Menace vs Mara');
+assert.equal(L.filmOf('theclimber.mp4', films), null);
+const lab = (n) => L.labelOf(n, L.filmOf(n, films));
+assert.equal(lab('the-climb_v4.mp4'), 'Version 4'); assert.equal(lab('the-climb-kling_v2.mp4'), 'Kling, version 2');
+assert.equal(lab('the-climb_storyboard_v1.pdf'), 'Storyboard, version 1'); assert.equal(lab('the-climb.mp4'), 'The Climb'); assert.equal(lab('Krull-Fear_v1.mp4'), 'Krull Fear, version 1'); assert.equal(lab('the-climb_v9_final.mp4'), 'Version 9 final');
+const d = fs.mkdtempSync(path.join(os.tmpdir(), 'shotline-lib-'));
+L.setMark(d, 'a.mp4', { mark: 'ok', size: 5 }); L.setMark(d, 'a.mp4', { picture: 2 }); assert.deepEqual(L.readMarks(d)['a.mp4'], { mark: 'ok', size: 5, picture: 2 });
+L.setMark(d, 'a.mp4', { mark: '', size: null }); L.setMark(d, 'a.mp4', { picture: null }); assert.deepEqual(L.readMarks(d), {});
+fs.writeFileSync(path.join(d, '.marks.json'), '{broken'); assert.throws(() => L.setMark(d, 'b.mp4', { mark: 'ok' })); assert.equal(fs.readFileSync(path.join(d, '.marks.json'), 'utf8'), '{broken');
+const text = 'His hand: "wrong" # here\nand two lines'; assert(L.addNote(d, { on: 'preview', time: 3.456, shot: '1. Open', note: text }).ok); assert(L.addNote(d, { on: 'x.mp4', time: 1, note: 'b' }).ok); assert(!L.addNote(d, { on: 'preview', note: '  ' }).ok);
+let n = L.publicNotes(L.readNotes(d).list); assert.equal(n[0].note, text); assert.equal(n[0].time, 3.46); assert.deepEqual(n.map((x) => x.id), ['1', '2']);
+fs.writeFileSync(L.notesFile(d), fs.readFileSync(L.notesFile(d), 'utf8').replace('done: false', 'done: true\n    reply: Fixed it')); L.setNote(d, '2', { remove: true });
+n = L.publicNotes(L.readNotes(d).list); assert.equal(n.length, 1); assert(n[0].done && n[0].reply === 'Fixed it');
+fs.writeFileSync(L.notesFile(d), 'notes: [oops'); assert(L.readNotes(d).error); assert(!L.addNote(d, { on: 'preview', note: 'x' }).ok); assert.equal(fs.readFileSync(L.notesFile(d), 'utf8'), 'notes: [oops');
+assert(L.score(Buffer.alloc(96 * 54 * 3), 96, 54) < L.score(Buffer.from(Array.from({ length: 96 * 54 * 3 }, (_, i) => (i * 37) % 255)), 96, 54));
+fs.rmSync(d, { recursive: true }); console.log('library: all ok');

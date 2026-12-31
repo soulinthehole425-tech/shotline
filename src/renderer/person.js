@@ -291,9 +291,6 @@ function plan(o, end, others = {}, space = {}) {
     go('curlL', t, [t + d * 0.8, 1]); go('curlR', t + 0.05, [t + d, 1]); st.fight = true;
     if (!st.feet) { const t0 = Math.max(t, st.free); step('r', t0 + 0.05, t0 + 0.3, stance('r', true)); step('l', t0 + 0.33, t0 + 0.55, stance('l', true)); st.free = t0 + 0.55; st.feet = true; }
   };
-  const recover = (t) => { // back to the ready pose
-    go('hips', t, [t + 0.4, -20]); go('chest', t + 0.04, [t + 0.48, -30]); go('lean', t, [t + 0.42, 6]); go('side', t, [t + 0.42, 0]); go('crouch', t, [t + 0.42, 0.045]); go('nod', t, [t + 0.4, 5]); go('fwd', t, [t + 0.45, 0]);
-  };
   // Where a blow should land: the front of the part that is really there at that moment.
   const target = (m, t, part, sideways = 0) => {
     if (m.at) return { at: m.at.map((v) => v * k), dir: null };
@@ -726,7 +723,6 @@ export function bakeAll(people, end, space = {}) {
     return b;
   });
 }
-export const bakeOne = (o, end, space) => bakeAll([o], end, space)[0];
 
 // The automatic movement check, told which moments are meant to be low or straight-legged.
 function review(b, space) {

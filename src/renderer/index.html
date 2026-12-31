@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app: 'sha256-6qc9Bt4dhx46dkM7tpykkPODWe90G3hgggq85sm/Y6A=' 'wasm-unsafe-eval'; connect-src 'self' app: data: blob:; worker-src 'self' app: blob:; media-src 'self' app:">
 <title>Shotline</title>
+<script src="first.js"></script>
 <link rel="stylesheet" href="styles.css">
 <script type="importmap">{"imports":{"three":"../../node_modules/three/build/three.module.js","three/addons/":"../vendor/three-addons/"}}</script>
 </head>
@@ -11,22 +12,28 @@
 <div class="app">
   <header class="topbar" id="header"></header>
   <div class="main">
-    <aside class="side" id="side" aria-label="Side panel"></aside>
-    <section class="stage-card" aria-label="Preview and timeline">
+    <nav class="nav panel" id="nav" aria-label="Films"></nav>
+    <div class="middle">
+    <section class="stage-card panel" aria-label="Preview">
       <div class="viewport-wrap" id="viewportWrap">
-        <div class="viewport" id="viewport">
+        <div class="viewport waiting" id="viewport">
           <canvas id="view" aria-label="Live preview"></canvas>
           <div class="guides" id="guides" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
           <div class="chip-tl mono" id="shotChip"></div>
           <div class="chip-br" id="viewChip">Preview</div>
           <div class="render-view" id="renderView" hidden></div>
+          <div class="hold" id="hold" hidden><canvas id="holdPic"></canvas><span id="holdText" role="status"></span></div>
           <div class="render-overlay" id="renderOverlay" hidden></div>
         </div>
       </div>
       <div class="notices" id="notices"></div>
+      <div class="seek" id="seek" data-a="seek" title="Click or drag to move through it"></div>
       <div class="transport" id="transport"></div>
-      <div class="timeline" id="timeline"></div>
     </section>
+    <section class="lib panel" id="timeline" aria-label="Shots and renders"></section>
+    </div>
+    <aside class="side panel" id="side" aria-label="Side panel"></aside>
+    <div class="rail" id="rail" role="tablist" aria-label="Tools" aria-orientation="vertical"></div>
   </div>
   <div class="popover" id="popover" hidden></div>
 </div>
