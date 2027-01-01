@@ -76,6 +76,16 @@ jobs:
           }
           "was $was, now $now, wanted $want, running: $([bool](Get-Process Shotline -ErrorAction SilentlyContinue))"
           if ($was -ne '0.1.8' -or $now -ne $want -or -not (Get-Process Shotline -ErrorAction SilentlyContinue)) { exit 1 }
+          # Going back: the older installer over the newer one, started the same way.
+          Start-Process .\old.exe -ArgumentList '--updated','/S','--force-run'
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep 2
+            $now = try { (Get-Content (Join-Path (Split-Path $exe) 'resources\app\package.json') -Raw -ErrorAction Stop | ConvertFrom-Json).version } catch { '' }
+            if ($now -eq '0.1.8' -and (Get-Process Shotline -ErrorAction SilentlyContinue)) { break }
+          }
+          $copies = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -like 'Shotline*' }).Count
+          "went back to $now, copies installed: $copies, newer file left behind: $(Test-Path (Join-Path (Split-Path $exe) 'resources\app\src\main\library.js'))"
+          if ($now -ne '0.1.8' -or $copies -ne 1 -or -not (Get-Process Shotline -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path (Split-Path $exe) 'resources\app\src\main\library.js'))) { exit 1 }
           Get-Process Shotline | Stop-Process -Force
       - uses: actions/upload-artifact@v4
         with:

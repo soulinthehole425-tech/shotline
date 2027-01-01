@@ -45,7 +45,7 @@ const state = {
   scene: null, errors: [], warnings: [], history: [], exports: [], file: '', dir: '',
   sel: 0, t: 0, playing: false, tab: 'notes', lib: 'shots', notes: { list: [], error: null, name: null }, draft: '', noteErr: null, secs: {}, guides: true,
   settings: { theme: 'auto', location: null }, themeOverride: null, mode: 'light', autoNote: '',
-  changedAt: null, flashUntil: 0, freshId: null, pop: null, upd: { step: 'idle', news: [], size: 0, progress: 0 }, thumbs: [], projects: [],
+  changedAt: null, flashUntil: 0, freshId: null, pop: null, upd: { step: 'idle', news: [], size: 0, progress: 0 }, updLater: null, updGo: false, thumbs: [], projects: [],
   playing_render: null, viewing: null, video: null, // video: the open render's own scenes { name, shots, total, thumbs, sel, about }
   newRender: null, newRenderUntil: 0,
   exp: { active: false, frame: 0, total: 0, res: '1080p', status: 'Ready', error: null, preview: null, file: null },
@@ -309,29 +309,46 @@ function viewed() {
   const x = state.exports.find((e) => e.name === state.viewing);
   return { name: state.viewing, kind: x && x.kind === 'storyboard' ? 'Storyboard' : 'Video', at: x && x.mtime };
 }
-const updNew = () => ['found', 'downloading', 'ready', 'installing'].includes(state.upd.step);
-function updateBox() {
-  const u = state.upd, err = u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : '', page = '<button class="credit" data-a="releases">See it on GitHub</button>';
+const updNew = () => ['found', 'downloading', 'ready', 'installing'].includes(state.upd.step) && !state.upd.back;
+const updBusy = () => updNew() || (state.upd.back && ['downloading', 'ready', 'installing'].includes(state.upd.step));
+function updateBox(card = false) { // card: the notice that comes up by itself
+  const u = state.upd, err = u.error ? `<div class="notice err" role="alert">${esc(u.error)}</div>` : '', page = '<button class="credit" data-a="releases">See it on GitHub</button>', back = u.source || card ? '' : '<button class="credit" data-a="upd-back">Not happy with this version? Go back to the one before</button>';
   const own = u.source ? '<span class="muted" style="line-height:1.5">This copy runs straight from Shotline\'s own folder, so it is updated there and not by an installer.</span>' : '';
   const news = updNew() && u.news.length ? `<b style="font-size:12.5px">What's new</b><ul class="upd-news">${u.news.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '';
-  const how = u.platform === 'win32' ? 'Shotline closes, updates and opens again. Your films and videos stay as they are.'
+  const how = u.back ? `${u.platform === 'win32' ? `Shotline closes, takes ${esc(state.version)} off this PC and opens again as ${esc(u.version)}.` : u.platform === 'darwin' ? `Shotline closes and ${esc(u.version)} opens in a window. Drag it onto Applications and choose Replace.` : `Shotline closes, puts ${esc(state.version)} in the bin and shows you ${esc(u.version)}. Open that one from now on.`} Any leftover installer for ${esc(state.version)} goes in the ${u.platform === 'win32' ? 'Recycle Bin' : 'bin'}. Your films, videos and notes stay.`
+    : u.platform === 'win32' ? 'Shotline closes, updates and opens again. Your films and videos stay as they are.'
     : u.platform === 'darwin' ? 'Shotline closes and the new one opens in a window. Drag it onto Applications and choose Replace. Your films stay as they are.'
       : 'Shotline closes and shows you the new file. Open that one from now on. Your films stay as they are.';
   if (u.step === 'looking') return '<span class="muted" role="status">Looking on GitHub…</span>';
   if (u.step === 'downloading') return `<span role="status">Downloading Shotline ${esc(u.version)}</span><div class="bar"><div id="updBar" style="width:${Math.round(u.progress * 100)}%"></div></div>
     <span class="muted mono" id="updText">${updText()}</span><button class="btn" data-a="upd-cancel" style="justify-content:center">Cancel</button>`;
   if (u.step === 'ready' || u.step === 'installing') return `<span role="status">Shotline ${esc(u.version)} is downloaded and checked.</span>${err}<span class="muted" style="line-height:1.5">${how}</span>
-    <button class="btn primary" data-a="upd-install" style="justify-content:center" ${u.step === 'installing' ? 'disabled' : ''}>${u.step === 'installing' ? 'Starting…' : u.platform === 'win32' ? 'Update and reopen' : 'Close and update'}</button>`;
+    <button class="btn primary" data-a="upd-install" style="justify-content:center" ${u.step === 'installing' ? 'disabled' : ''}>${u.step === 'installing' ? 'Starting…' : u.back ? 'Close and go back' : u.platform === 'win32' ? 'Update and reopen' : 'Close and update'}</button>`;
+  if (u.step === 'back') return `<span>Go back to Shotline ${esc(u.version)}? You have ${esc(state.version)}.</span>${err}<span class="muted" style="line-height:1.5">${how}</span>
+    <button class="btn primary" data-a="upd-get" style="justify-content:center">Go back to ${esc(u.version)} · ${Math.round(u.size / 1048576)} MB</button><button class="btn" data-a="upd-look" style="justify-content:center">Keep ${esc(state.version)}</button>`;
   if (u.step === 'found') return `<span role="status">Shotline ${esc(u.version)} is out. You have ${esc(state.version)}.</span>${err}${news}${own}
-    ${own ? '' : u.size ? `<button class="btn primary" data-a="upd-get" style="justify-content:center">Download update · ${Math.round(u.size / 1048576)} MB</button>` : '<span class="muted" style="line-height:1.5">The file for your computer isn\'t ready yet. Try again a little later.</span>'}${page}`;
+    ${own ? '' : u.size ? `<button class="btn primary" data-a="upd-get" style="justify-content:center">Update now · ${Math.round(u.size / 1048576)} MB</button>${card ? '<button class="btn" data-a="upd-later" style="justify-content:center">Later</button>' : ''}<span class="muted" style="line-height:1.5">${how}</span>` : '<span class="muted" style="line-height:1.5">The file for your computer isn\'t ready yet. Try again a little later.</span>'}${page}${back}`;
   return `<span role="status">${u.step === 'newest' ? `You have the newest Shotline, ${esc(state.version)}.` : `You have Shotline ${esc(state.version)}.`}</span>${err}
-    <button class="btn" data-a="upd-look" style="justify-content:center">Look for updates</button>${page}`;
+    <button class="btn" data-a="upd-look" style="justify-content:center">Look for updates</button>${page}${back}`;
 }
 const updText = () => `${Math.round(state.upd.progress * 100)}% of ${Math.round(state.upd.size / 1048576)} MB`;
 function receiveUpdate(u) {
   const was = state.upd.step; state.upd = u;
   if (u.step === 'downloading' && was === 'downloading' && $('updBar')) { $('updBar').style.width = `${Math.round(u.progress * 100)}%`; $('updText').textContent = updText(); return; } // leaves Cancel clickable
-  renderHeader(); if (state.pop === 'update') renderPopover();
+  // One click does it all: once the download is checked, the update starts, unless that would cost you something.
+  if (state.updGo && u.step === 'ready') {
+    state.updGo = false;
+    const wait = state.draft.trim() ? "You're writing a note. Add it or clear it first, then try again." : state.exp.active || state.board.active ? 'Shotline is still making a video or storyboard. Let it finish, then try again.' : null;
+    if (wait) u.error = wait; else api.call('update:install');
+  } else if (['found', 'back', 'failed'].includes(u.step)) state.updGo = false;
+  renderHeader(); if (state.pop === 'update') renderPopover(); else renderUpdCard();
+}
+// The notice that comes up by itself when a new version is out. Later puts it away until Shotline opens again; the button at the top stays.
+function renderUpdCard() {
+  const u = state.upd, card = $('updCard'), show = updBusy() && !u.source && u.size > 0 && state.pop !== 'update' && !(u.step === 'found' && [state.updLater, u.skip].includes(u.version));
+  if (!show) { card.hidden = true; card.innerHTML = ''; return; }
+  card.innerHTML = `<div class="pop-head">${u.step === 'found' ? 'Update available' : u.back ? 'Going back' : 'Updating Shotline'}</div>${updateBox(true)}`;
+  card.hidden = false;
 }
 function renderHeader() {
   const seen = viewed(), film = state.scene ? state.scene.film : 'Shotline';
@@ -802,6 +819,7 @@ async function loadFilms() { state.projects = await api.call('project:list').cat
 
 function renderPopover() {
   const pop = $('popover');
+  if (state.pop === 'update') { $('updCard').hidden = true; $('updCard').innerHTML = ''; } else if ($('updCard').hidden) renderUpdCard();
   if (!state.pop) { pop.hidden = true; return; }
   const btn = state.pop === 'export' ? $('exportBtn') : state.pop === 'update' ? $('verBtn') : document.querySelector('[data-v="location"]');
   if (btn) { const r = btn.getBoundingClientRect(); pop.style.top = `${r.bottom + 8}px`; pop.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
@@ -964,7 +982,9 @@ document.addEventListener('click', async (ev) => {
     case 'up-part': state.up.part = !!v; if (v && !(state.up.to > state.up.from)) useScene(); renderSide(); break;
     case 'up-scene': useScene(); renderSide(); break;
     case 'upd-look': api.call('update:look'); break;
-    case 'upd-get': api.call('update:download'); break;
+    case 'upd-get': state.updGo = true; api.call('update:download'); break;
+    case 'upd-back': api.call('update:back'); break;
+    case 'upd-later': state.updLater = state.upd.version; renderUpdCard(); break;
     case 'upd-cancel': el.disabled = true; el.textContent = 'Stopping…'; api.call('update:cancel'); break;
     case 'upd-install': api.call('update:install'); break;
     case 'releases': api.call('app:releases'); break;
@@ -1323,15 +1343,27 @@ async function smoke() {
     step('model loads and animates', { problems: stage.problems, height: Math.round(size * 100) / 100, q0, q1 }, !stage.problems.length && Math.abs(size - 1.2) < 0.02 && Math.abs(q1 - q0) > 0.5);
     step('shows its version', $('verBtn').textContent, $('verBtn').textContent === `v${state.version}` && /^\d+\.\d+\.\d+$/.test(state.version));
     // Updates: finds one, downloads it, can be cancelled, and checks the file before using it. The pretend GitHub is on this computer.
-    { await api.call('smoke:update'); $('verBtn').click();
-    const found = await waitFor(() => state.upd.step === 'found', 8000); await sleep(100);
-    const offer = $('popover').textContent, head = $('verBtn').textContent; await api.call('smoke:capture', 'ui-update-found');
-    const tap = (a) => { const b = $('popover').querySelector(`[data-a="${a}"]`); if (b) b.click(); return !!b; };
-    tap('upd-get'); await waitFor(() => state.upd.progress > 0.2, 5000); await api.call('smoke:capture', 'ui-update-running');
-    const half = state.upd.progress; tap('upd-cancel'); const stopped = await waitFor(() => state.upd.step === 'found', 5000);
-    tap('upd-get'); const got = await waitFor(() => state.upd.step === 'ready', 10000); await sleep(100);
-    const last = $('popover').textContent; await api.call('smoke:capture', 'ui-update-ready'); const after = await api.call('update:install');
-    step('finds, downloads and checks an update', { head, offer: offer.slice(0, 160), half, last: last.slice(0, 160), after: after.step, error: after.error }, found && head === 'Update to v99.0.0' && /A test update/.test(offer) && half > 0.2 && half < 1 && stopped && got && /downloaded and checked/.test(last) && after.step === 'ready' && !after.error); }
+    { await api.call('smoke:update'); await api.call('update:look');
+    const found = await waitFor(() => state.upd.step === 'found' && !$('updCard').hidden, 8000); await sleep(400);
+    const offer = $('updCard').textContent, head = $('verBtn').textContent; await api.call('smoke:capture', 'ui-update-found');
+    const tap = (a, where = 'updCard') => { const b = $(where).querySelector(`[data-a="${a}"]`); if (b) b.click(); return !!b; };
+    tap('upd-later'); const later = $('updCard').hidden && $('verBtn').textContent === head;
+    $('verBtn').click(); await sleep(100); const again = /Update now/.test($('popover').textContent) && $('updCard').hidden;
+    tap('upd-get', 'popover'); await waitFor(() => state.upd.progress > 0.2, 5000); state.pop = null; renderAll(); await sleep(50);
+    const half = state.upd.progress, moved = !$('updCard').hidden; await api.call('smoke:capture', 'ui-update-running');
+    tap('upd-cancel'); const stopped = await waitFor(() => state.upd.step === 'found', 5000);
+    state.updLater = null; renderUpdCard(); state.draft = 'half a note'; tap('upd-get');
+    const held = await waitFor(() => state.upd.step === 'ready', 10000) && (await sleep(300), !state.upd.tried && /writing a note/.test($('updCard').textContent)); await api.call('smoke:capture', 'ui-update-ready');
+    state.draft = ''; tap('upd-install'); const byHand = await waitFor(() => state.upd.tried, 5000);
+    state.upd.tried = false; state.updGo = true; receiveUpdate({ ...state.upd, tried: false }); const went = await waitFor(() => state.upd.tried, 5000);
+    step('offers, downloads, checks and starts an update', { head, offer: offer.slice(0, 160), later, again, half, moved, stopped, held, byHand, went, error: state.upd.error }, found && head === 'Update to v99.0.0' && /Update available/.test(offer) && /A test update/.test(offer) && later && again && half > 0.2 && half < 1 && moved && stopped && held && byHand && went);
+    state.upd = { ...state.upd, step: 'newest' };
+    // Not happy with it: back to the version before, and this one isn't offered again.
+    await api.call('smoke:update'); state.pop = 'update'; renderPopover(); tap('upd-back', 'popover');
+    const asked = await waitFor(() => state.upd.step === 'back', 5000); await sleep(100); const text = $('popover').textContent; await api.call('smoke:capture', 'ui-update-back');
+    tap('upd-get', 'popover'); const back = await waitFor(() => state.upd.tried && state.upd.step === 'ready', 15000), left = await api.call('smoke:update', 'after');
+    step('goes back to the version before', { text: text.slice(0, 330), asked, back, left }, asked && /Go back to Shotline 0\.0\.9/.test(text) && /Keep/.test(text) && back && left.installer === false && left.skip === state.version);
+    state.upd = { ...state.upd, step: 'newest', back: false }; }
     state.pop = null; renderAll();
     await makeThumbs(); step('thumbnails', state.thumbs.length, state.thumbs.length === state.scene.shots.length);
     state.themeOverride = 'light'; selectShot(0); state.t = 2.5; renderAll(); await sleep(500);

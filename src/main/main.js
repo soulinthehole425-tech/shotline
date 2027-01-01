@@ -370,42 +370,60 @@ ipcMain.handle('project:open', async () => {
 ipcMain.handle('app:releases', () => { shell.openExternal(update.PAGE); });
 
 // ---------- Updates from GitHub ----------
-// Installed copies look once when they open and say so quietly in the header. Nothing is downloaded or installed until you click.
-const upd = { step: 'idle', version: null, news: [], size: 0, progress: 0, error: null, checkedAt: 0, source: !PACKAGED && !SMOKE, platform: process.platform };
+// Installed copies look when they open and every few hours after, and show a notice. Nothing is downloaded or installed until you click Update.
+const upd = { step: 'idle', version: null, news: [], size: 0, progress: 0, error: null, checkedAt: 0, back: false, skip: null, source: !PACKAGED && !SMOKE, platform: process.platform };
 let updFile = null, updJob = null, updPath = null, updFake = null; // updFake: the self-test's pretend GitHub
 const sendUpd = () => { if (win && !win.isDestroyed()) win.webContents.send('update:update', upd); };
 const setUpd = (patch) => { Object.assign(upd, patch); sendUpd(); return upd; };
 // Windows runs the installer for you, so it can go in the temporary folder. On Mac and Linux you open it yourself.
 const updDir = () => (SMOKE ? path.join(ROOT, 'smoke-output', 'update') : process.platform === 'win32' ? path.join(app.getPath('temp'), 'shotline-update') : app.getPath('downloads'));
 async function lookForUpdate(quiet) {
-  if (['looking', 'downloading', 'ready', 'installing'].includes(upd.step)) return upd;
-  const before = upd.step; setUpd({ step: 'looking', error: null });
+  if (['looking', 'downloading', 'ready', 'installing'].includes(upd.step) || (quiet && upd.back)) return upd;
+  const before = upd.step; upd.skip = settings.skipUpdate || null; if (!quiet) setUpd({ step: 'looking', back: false, error: null });
   const r = await update.look({ current: app.getVersion(), fetch: (u, o) => net.fetch(u, o), ...(updFake || {}) });
-  if (!r.ok) return setUpd(quiet ? { step: before } : { step: 'failed', error: r.error });
+  if (quiet && (!r.ok || upd.step !== before)) return upd; // no internet, or you clicked something meanwhile
+  if (!r.ok) return setUpd({ step: 'failed', error: r.error });
   updFile = r.file || null;
   return setUpd({ step: r.newer ? 'found' : 'newest', version: r.version, news: r.news || [], size: updFile ? updFile.size : 0, checkedAt: Date.now() });
 }
 ipcMain.handle('update:get', () => upd);
 ipcMain.handle('update:look', () => lookForUpdate(false));
+// Going back: finds the version before this one. The download and the checks are the same as for an update.
+ipcMain.handle('update:back', async () => {
+  if (upd.source || updJob || ['looking', 'downloading', 'installing'].includes(upd.step)) return upd;
+  setUpd({ step: 'looking', back: true, error: null });
+  const r = await update.lookBack({ current: app.getVersion(), fetch: (u, o) => net.fetch(u, o), ...(updFake || {}) });
+  if (!r.ok) return setUpd({ step: 'failed', back: false, error: r.error });
+  updFile = r.file;
+  return setUpd({ step: 'back', version: r.version, news: [], size: r.file.size, progress: 0 });
+});
+// You didn't like this version: its installer goes in the Recycle Bin, and its notice stays away until something newer is out.
+// On Windows the older installer takes this version off the PC itself. On Linux this version is one file, so that goes in the bin too.
+async function clearOut() {
+  const now = app.getVersion(), old = [path.join(updDir(), update.fileFor(now) || 'none')];
+  if (process.platform === 'linux' && process.env.APPIMAGE) old.push(process.env.APPIMAGE);
+  if (SMOKE) settings.skipUpdate = now; else saveSettings({ skipUpdate: now }); // the self-test leaves your own settings and bin alone
+  for (const f of old) if (f !== updPath && fs.existsSync(f)) await (SMOKE ? fs.promises.rm(f) : shell.trashItem(f)).catch(() => {});
+}
 ipcMain.handle('update:download', async () => {
   if (updJob || !updFile || upd.source) return upd;
   let shown = 0;
   setUpd({ step: 'downloading', progress: 0, error: null });
   updJob = update.download(updFile, updDir(), { fetch: (u, o) => net.fetch(u, o), onProgress: (p) => { upd.progress = p; if (Date.now() - shown > 250) { shown = Date.now(); sendUpd(); } } });
   const r = await updJob.done; updJob = null;
-  if (!r.ok) return setUpd({ step: 'found', progress: 0, error: r.cancelled ? null : r.error });
+  if (!r.ok) return setUpd({ step: upd.back ? 'back' : 'found', progress: 0, error: r.cancelled ? null : r.error });
   updPath = r.path;
   return setUpd({ step: 'ready', progress: 1 });
 });
 ipcMain.handle('update:cancel', () => { if (updJob) updJob.cancel(); });
 ipcMain.handle('update:install', async () => {
   if (upd.step !== 'ready' || !updPath) return upd;
-  if (job || up || chk.job) return setUpd({ error: 'Shotline is still working on a video or pictures. Let it finish, then update.' });
+  if (job || up || chk.job) return setUpd({ error: 'Shotline is still working on a video or pictures. Let it finish, then try again.' });
   setUpd({ step: 'installing', error: null });
   // The file has been sitting on the disk since it was downloaded, so its fingerprint is checked once more.
   let same = false; try { same = await update.hashOf(updPath) === updFile.sha256; } catch { /* it was moved or deleted */ }
-  if (!same) { updPath = null; return setUpd({ step: 'found', error: 'The downloaded file is missing or changed. Download it again.' }); }
-  if (SMOKE) return setUpd({ step: 'ready' });
+  if (!same) { updPath = null; return setUpd({ step: upd.back ? 'back' : 'found', error: 'The downloaded file is missing or changed. Download it again.' }); }
+  if (SMOKE) { if (upd.back) await clearOut(); return setUpd({ step: 'ready', tried: true }); }
   try {
     if (process.platform === 'win32') {
       const p = spawn(updPath, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' });
@@ -415,6 +433,7 @@ ipcMain.handle('update:install', async () => {
       const e = await shell.openPath(updPath); if (e) throw new Error(e);
     } else { fs.chmodSync(updPath, 0o755); shell.showItemInFolder(updPath); }
   } catch (e) { return setUpd({ step: 'ready', error: `Couldn't start the update: ${e.message}` }); }
+  if (upd.back) await clearOut();
   setTimeout(() => app.quit(), 400);
   return upd;
 });
@@ -740,17 +759,22 @@ ipcMain.handle('smoke:check', async (_e, replies) => { // a stand-in AI with set
   files.forEach((f, i) => require('child_process').execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=s=640x360:n=1,hue=h=${i * 90}`, '-frames:v', '1', f]));
   await addPictures(files);
 });
-ipcMain.handle('smoke:update', async () => { // a pretend GitHub with a newer version, so the test downloads nothing real
-  if (!SMOKE) return;
+ipcMain.handle('smoke:update', async (_e, after) => { // a pretend GitHub with a newer version, so the test downloads nothing real
+  if (!SMOKE) return null;
+  if (after) { const left = { installer: fs.existsSync(path.join(updDir(), update.fileFor(app.getVersion()) || 'none')), skip: settings.skipUpdate }; settings.skipUpdate = null; return left; }
+  if (['ready', 'found'].includes(upd.step)) Object.assign(upd, { step: 'idle', tried: false });
   const crypto = require('crypto'), data = crypto.randomBytes(4e6), name = update.fileFor('99.0.0') || 'none';
   const srv = require('http').createServer((q, s) => {
+    const old = update.fileFor('0.0.9') || 'none';
+    if (q.url === '/list') return s.end(JSON.stringify([{ tag_name: 'v0.0.9', assets: [{ name: old, size: data.length, digest: `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`, browser_download_url: `${base}f/${old}` }] }]));
     if (q.url === '/latest') return s.end(JSON.stringify({ tag_name: 'v99.0.0', body: '## New in 99.0.0\n\n- **A test update.** Not a real one.\n', assets: [{ name, size: data.length, digest: `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`, browser_download_url: `${base}f/${name}` }] }));
     let i = 0; const t = setInterval(() => { if (i >= data.length || s.destroyed) { clearInterval(t); s.end(); return; } s.write(data.subarray(i, i += 4e5)); }, 120);
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.address().port}/`;
   fs.rmSync(updDir(), { recursive: true, force: true });
-  updFake = { url: `${base}latest`, files: `${base}f/` };
+  updFake = { url: `${base}latest`, list: `${base}list`, oldest: '0.0.1', files: `${base}f/` };
+  fs.mkdirSync(updDir(), { recursive: true }); fs.writeFileSync(path.join(updDir(), update.fileFor(app.getVersion()) || 'none'), 'a pretend old installer');
 });
 ipcMain.handle('smoke:write', (_e, text) => { if (!SMOKE) return null; const was = fs.readFileSync(project.file, 'utf8'); if (text != null) fs.writeFileSync(project.file, text); return was; });
 ipcMain.handle('smoke:notes', (_e, text) => { if (!SMOKE) return null; const f = library.notesFile(project.dir); if (text != null) fs.writeFileSync(f, text); try { return fs.readFileSync(f, 'utf8'); } catch { return null; } });
@@ -876,6 +900,7 @@ app.whenReady().then(() => {
   createWindow();
   if (PACKAGED && !HIDDEN) {
     setTimeout(() => lookForUpdate(true), 4000);
+    setInterval(() => lookForUpdate(true), 4 * 3600000);
     if (process.platform === 'win32') setTimeout(() => { if (!updJob && !updPath) fs.rm(updDir(), { recursive: true, force: true }, () => {}); }, 60000); // the last update's installer
   }
 });

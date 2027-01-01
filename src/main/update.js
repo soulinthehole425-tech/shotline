@@ -6,8 +6,11 @@ const crypto = require('crypto');
 
 const REPO = 'soulinthehole425-tech/shotline';
 const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
+const LIST = `https://api.github.com/repos/${REPO}/releases?per_page=50`;
 const FILES = `https://github.com/${REPO}/releases/download/`;
 const PAGE = `https://github.com/${REPO}/releases/latest`;
+
+const NONSENSE = "GitHub's answer didn't make sense. Try again later.";
 
 const parts = (v) => { const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '').trim()); return m ? m.slice(1).map(Number) : null; };
 function newer(a, b) {
@@ -31,20 +34,38 @@ function newsOf(body) {
     .map((l) => l.replace(/^\s*[-*]\s+/, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, '').trim().slice(0, 300));
 }
 
-async function look({ current, fetch = globalThis.fetch, url = LATEST, files = FILES, platform, arch, wait = 15000 }) {
+// Asks GitHub. Gives { d } or { error }.
+async function ask(fetch, url, wait) {
   let r;
   try { r = await fetch(url, { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(wait) }); }
-  catch { return { ok: false, error: "Couldn't reach GitHub. Check your internet and try again." }; }
-  if (r.status === 403 || r.status === 429) return { ok: false, error: 'GitHub is busy right now. Try again in an hour.' };
-  if (!r.ok) return { ok: false, error: `GitHub answered with an error (${r.status}). Try again later.` };
-  let d; try { d = await r.json(); } catch { return { ok: false, error: "GitHub's answer didn't make sense. Try again later." }; }
+  catch { return { error: "Couldn't reach GitHub. Check your internet and try again." }; }
+  if (r.status === 403 || r.status === 429) return { error: 'GitHub is busy right now. Try again in an hour.' };
+  if (!r.ok) return { error: `GitHub answered with an error (${r.status}). Try again later.` };
+  try { return { d: await r.json() }; } catch { return { error: NONSENSE }; }
+}
+// This computer's installer in a release, if GitHub lists its fingerprint.
+function pick(d, version, files, platform, arch) {
+  const name = fileFor(version, platform, arch), a = (d.assets || []).find((x) => x.name === name), sum = a && /^sha256:([0-9a-f]{64})$/i.exec(a.digest || '');
+  return a && sum && a.size > 0 && String(a.browser_download_url).startsWith(files) ? { name, size: a.size, sha256: sum[1].toLowerCase(), url: a.browser_download_url } : null;
+}
+async function look({ current, fetch = globalThis.fetch, url = LATEST, files = FILES, platform, arch, wait = 15000 }) {
+  const { d, error } = await ask(fetch, url, wait);
+  if (error) return { ok: false, error };
   const p = parts(d && d.tag_name);
-  if (!p) return { ok: false, error: "GitHub's answer didn't make sense. Try again later." };
+  if (!p) return { ok: false, error: NONSENSE };
   const version = p.join('.');
   if (!newer(version, current)) return { ok: true, newer: false, version };
-  const name = fileFor(version, platform, arch), a = (d.assets || []).find((x) => x.name === name), sum = a && /^sha256:([0-9a-f]{64})$/i.exec(a.digest || '');
-  const file = a && sum && a.size > 0 && String(a.browser_download_url).startsWith(files) ? { name, size: a.size, sha256: sum[1].toLowerCase(), url: a.browser_download_url } : null;
-  return { ok: true, newer: true, version, news: newsOf(d.body), file };
+  return { ok: true, newer: true, version, news: newsOf(d.body), file: pick(d, version, files, platform, arch) };
+}
+// The version before this one. Nothing older than the first that could update itself, or there'd be no button to come forward again.
+async function lookBack({ current, fetch = globalThis.fetch, list = LIST, files = FILES, oldest = '0.1.9', platform, arch, wait = 15000 }) {
+  const { d, error } = await ask(fetch, list, wait);
+  if (error) return { ok: false, error };
+  if (!Array.isArray(d)) return { ok: false, error: NONSENSE };
+  const all = d.filter((x) => x && !x.draft && !x.prerelease && parts(x.tag_name)).map((x) => ({ version: parts(x.tag_name).join('.'), x }))
+    .filter((e) => newer(current, e.version) && !newer(oldest, e.version)).sort((a, b) => (newer(a.version, b.version) ? -1 : 1));
+  for (const { version, x } of all) { const file = pick(x, version, files, platform, arch); if (file) return { ok: true, version, file }; }
+  return { ok: false, error: "There's no earlier version to go back to." };
 }
 
 const hashOf = (f) => new Promise((ok, no) => { const h = crypto.createHash('sha256'); fs.createReadStream(f).on('data', (c) => h.update(c)).on('end', () => ok(h.digest('hex'))).on('error', no); });
@@ -88,4 +109,4 @@ function download(file, dir, { fetch = globalThis.fetch, onProgress = () => {}, 
   return { cancel: () => { cancelled = true; ctl.abort(); }, done: run() };
 }
 
-module.exports = { look, download, newer, fileFor, newsOf, hashOf, PAGE };
+module.exports = { look, lookBack, download, newer, fileFor, newsOf, hashOf, PAGE };

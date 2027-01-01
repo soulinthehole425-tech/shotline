@@ -1,10 +1,8 @@
 ## New in {{VERSION}}
 
-- **A new look.** Your films and renders sit on the left, the picture is big in the middle, and your renders show as small pictures instead of just names.
-- **Notes on the picture.** Pin a note to a moment in a film or video. It is saved in a file your AI helper can read, so you can say "fix my notes".
-- **Mark your renders** as good or needs fixing, and choose which picture stands for each one.
-- **Much quicker.** Shotline opens with everything in place, big films are read about 12 times faster, and switching films or videos no longer freezes or flashes.
-- **Fixed:** "Make it 1080p" now always works on the video you have open, and a note on another film's preview opens that film.
+- **Updates tell you themselves.** A notice comes up when a new version is out. Click Update now and Shotline does the rest, or click Later.
+- **Go back if you're not happy.** Click the version number at the top to return to the version before. Your films, videos and notes stay.
+- **From 0.2.0:** a new look with small pictures of your renders, notes pinned to moments, and much quicker opening and switching.
 
 ## Which download is mine?
 

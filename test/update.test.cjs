@@ -31,6 +31,12 @@ let bad = 0; const ok = (what, good, more = '') => { console.log(good ? '  ok  '
   release = 'not json'; r = await look(); ok('nonsense answer: a clear message', !r.ok && !!r.error);
   release = {}; status = 403; r = await look(); ok('GitHub busy: a clear message', !r.ok && /busy/.test(r.error)); status = 200;
   r = await look('0.1.9', { url: 'http://127.0.0.1:1/' }); ok('no internet: a clear message', !r.ok && /reach/.test(r.error));
+  const rel = (v, more = {}) => ({ tag_name: v, assets: [{ name: `Shotline-Setup-${v.slice(1)}.exe`, size: data.length, digest: `sha256:${sum}`, browser_download_url: `${base}f/Shotline-Setup-${v.slice(1)}.exe` }], ...more });
+  const backTo = async (list, current = '0.3.0') => { release = list; return u.lookBack({ current, list: `${base}latest`, files: `${base}f/`, platform: 'win32', arch: 'x64', wait: 2000 }); };
+  r = await backTo([rel('v0.1.10'), rel('v0.4.0'), rel('v0.3.0'), rel('v0.2.10'), rel('v0.2.9')]); ok('going back: the version just before this one', r.ok && r.version === '0.2.10' && r.file.sha256 === sum, JSON.stringify(r));
+  r = await backTo([rel('v0.2.2', { draft: true }), rel('v0.2.1', { assets: [] }), rel('v0.2.0')]); ok('going back: skips drafts and versions with no file', r.version === '0.2.0');
+  r = await backTo([rel('v0.1.8'), rel('v0.1.9')], '0.1.9'); ok("going back: never to one that can't update itself", !r.ok && /no earlier/.test(r.error));
+  r = await backTo({}); ok('going back: nonsense answer, a clear message', !r.ok && !!r.error); release = make('v0.2.0');
   const left = () => fs.readdirSync(dir).join();
   for (const m of ['404', 'damaged', 'long', 'cut', 'stuck']) { mode = m; const x = await u.download(file, dir, { stall: 700 }).done; ok(`${m} download: refused, nothing left behind`, !x.ok && !!x.error && left() === '', JSON.stringify([x, left()])); }
   mode = 'stuck'; let d = u.download(file, dir); setTimeout(() => d.cancel(), 300); r = await d.done; ok('cancel: stops, nothing left behind', r.cancelled && left() === '', left());
